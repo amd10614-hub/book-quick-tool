@@ -11,7 +11,7 @@ using System.Windows.Forms;
 [assembly: AssemblyTitle("Quick book")]
 [assembly: AssemblyProduct("Quick book")]
 [assembly: AssemblyDescription("Excel 輔助工具:VMB 點位的篩選、填寫與整理")]
-[assembly: AssemblyVersion("1.73.0.0")]
+[assembly: AssemblyVersion("1.74.0.0")]
 
 // ===== 以晚期繫結 (late binding) 控制執行中的 Excel,不需要安裝任何元件 =====
 static class Xl
@@ -2426,7 +2426,7 @@ class MainForm : Form
     Label lblPipe;
     const string NoChange = "(不變更)";
     const string DefaultSupply = "預排";   // 自動填寫分頁 Supply Status 的預設值
-    const string AppVersion = "B 1.73";     // 版本顯示 (視窗右上角),改版時修改這裡
+    const string AppVersion = "B 1.74";     // 版本顯示 (視窗右上角),改版時修改這裡
     TextBox tbToolQ, tbSupDate, tbSupTools;
     PdfDrawing pdf;                 // 匯入的單線圖
     List<string> pdfGases;          // 單線圖上的氣體 (GAS Name 只能選這些;null = 不限制)
@@ -4170,13 +4170,14 @@ class MainForm : Form
     }
 
     // 氣源點代碼 -> 數字+字母。
-    //  閥箱格式:VB0316BB_40s0 -> 40s
+    //  閥箱格式:VB0316BB_40s0 -> 40s;A3VB0602AA 90f0 (空白分隔) -> 90f
     //  單獨氣源點:A3-2-C4F8-L20-210m0-02-03 -> 210m
     //  單獨氣源點 (只看英文):A2-SF6-L40-p-01-27 -> 只有字母 p,不看數字 (noNum = true)
     static bool ParseCodeEx(string code, out int num, out char let, out bool single, out bool noNum)
     {
         num = 0; let = 'a'; single = false; noNum = false;
-        int u = code.LastIndexOf('_');
+        code = code.Trim();
+        int u = code.LastIndexOfAny(new char[] { '_', ' ', '\u3000' });      // 底線或空白都可分隔,例:VB0316BB_40s0、A3VB0602AA 90f0
         if (u >= 0)
         {
             Match m = Regex.Match(code.Substring(u + 1), @"^\s*(\d+)\s*([A-Za-z])");
