@@ -11,7 +11,7 @@ using System.Windows.Forms;
 [assembly: AssemblyTitle("Quick book")]
 [assembly: AssemblyProduct("Quick book")]
 [assembly: AssemblyDescription("Excel 輔助工具:VMB 點位的篩選、填寫與整理")]
-[assembly: AssemblyVersion("1.78.0.0")]
+[assembly: AssemblyVersion("1.79.0.0")]
 
 // ===== 以晚期繫結 (late binding) 控制執行中的 Excel,不需要安裝任何元件 =====
 static class Xl
@@ -738,7 +738,7 @@ class PdfGroup
 
 class PdfDrawing
 {
-    public string Tool = "", Odd = "", AreaCode = "", Floor = "", FileName = "", Dept = "", Eq = "", Pos = "";
+    public string Tool = "", Odd = "", AreaCode = "", Floor = "", FileName = "", Dept = "", Eq = "", Pos = "", Micap = "";
     public List<PdfGroup> Groups = new List<PdfGroup>();
     public List<PdfRun> Runs = new List<PdfRun>();
     public static PdfDrawing Last;
@@ -1225,6 +1225,17 @@ class PdfDrawing
                         if (best == null || q.X < best.X) best = q;
                 if (best != null) Tool = best.Text.Trim();
             }
+        }
+        // MICAP ID (= Micap No.):標籤右邊同一列的數字
+        foreach (PdfRun r in Runs)
+        {
+            if (Micap.Length > 0) break;
+            if (!Regex.IsMatch(r.Text.Trim(), @"^MICAP\s*(ID|NO\.?)?\s*[:\uff1a]?$", RegexOptions.IgnoreCase)) continue;
+            PdfRun best = null;
+            foreach (PdfRun q in Runs)
+                if (q != r && Math.Abs(q.Y - r.Y) <= r.Size * 0.7 && q.X > r.X && Regex.IsMatch(q.Text.Trim(), @"^\d{5,}$"))
+                    if (best == null || q.X < best.X) best = q;
+            if (best != null) Micap = best.Text.Trim();
         }
         // AREA/DEPT、PHASE/EQ(K)、柱位
         Dept = RightOf("AREA/DEPT"); Eq = RightOf("PHASE/EQ(K)");
@@ -2452,7 +2463,7 @@ class MainForm : Form
     Label lblPipe;
     const string NoChange = "(不變更)";
     const string DefaultSupply = "預排";   // 自動填寫分頁 Supply Status 的預設值
-    const string AppVersion = "B 1.78";     // 版本顯示 (視窗右上角),改版時修改這裡
+    const string AppVersion = "B 1.79";     // 版本顯示 (視窗右上角),改版時修改這裡
     TextBox tbToolQ, tbSupDate, tbSupTools;
     PdfDrawing pdf;                 // 匯入的單線圖
     List<string> pdfGases;          // 單線圖上的氣體 (GAS Name 只能選這些;null = 不限制)
@@ -3681,6 +3692,7 @@ class MainForm : Form
         if (pdf != null)
         {
             if (m.Tool.Length == 0) m.Tool = pdf.Tool;
+            if (m.Micap.Length == 0) m.Micap = pdf.Micap;
             if (m.Pos.Length == 0) m.Pos = pdf.Pos;
             if (m.Odd.Length == 0) m.Odd = pdf.Odd;
             if (m.Area.Length == 0) m.Area = pdf.AreaCode;
