@@ -11,7 +11,7 @@ using System.Windows.Forms;
 [assembly: AssemblyTitle("Quick book")]
 [assembly: AssemblyProduct("Quick book")]
 [assembly: AssemblyDescription("Excel 輔助工具:VMB 點位的篩選、填寫與整理")]
-[assembly: AssemblyVersion("1.74.0.0")]
+[assembly: AssemblyVersion("1.75.0.0")]
 
 // ===== 以晚期繫結 (late binding) 控制執行中的 Excel,不需要安裝任何元件 =====
 static class Xl
@@ -1838,6 +1838,12 @@ class SgForm
     public string FileName = "", Tool = "", Path = "";
     public int TakeCol;
     public List<FormRow> Rows = new List<FormRow>();
+    public Dictionary<string, string> Info = new Dictionary<string, string>();     // 圖框 / Component 頁的「標籤 -> 內容」 (標籤已正規化)
+    public string Pick(params string[] keys)
+    {
+        foreach (string k in keys) { string v; if (Info.TryGetValue(N(k), out v) && v.Length > 0) return v; }
+        return "";
+    }
 
     public static string N(string s)
     {
@@ -2198,6 +2204,24 @@ class SgForm
         Dictionary<long, string> sg = ReadSheet(z, ss, "SG");
         if (sg == null) throw new Exception("表單裡找不到「SG」分頁。");
         Dictionary<long, string> comp = ReadSheet(z, ss, "Component");
+        try
+        {
+            Dictionary<long, string> frm = ReadSheet(z, ss, "\u5716\u6846");          // 圖框:A 欄標籤、B 欄內容
+            if (frm != null)
+                for (int r = 1; r <= 40; r++)
+                {
+                    string lb = N(Get(frm, r, 1)), v = Get(frm, r, 2).Trim();
+                    if (lb.Length > 0 && v.Length > 0 && !f.Info.ContainsKey(lb)) f.Info[lb] = v;
+                }
+            if (comp != null)                                                           // Component 頁最上面幾列:標籤、內容交錯
+                for (int r = 1; r <= 3; r++)
+                    for (int c = 1; c <= 12; c++)
+                    {
+                        string lb = N(Get(comp, r, c)), v = Get(comp, r, c + 1).Trim();
+                        if (lb.Length > 0 && v.Length > 0 && !f.Info.ContainsKey(lb)) f.Info[lb] = v;
+                    }
+        }
+        catch (Exception) { }
         if (comp != null)
             for (int r = 1; r <= 4 && f.Tool.Length == 0; r++)
                 for (int c = 1; c <= 20; c++)
@@ -2426,7 +2450,7 @@ class MainForm : Form
     Label lblPipe;
     const string NoChange = "(不變更)";
     const string DefaultSupply = "預排";   // 自動填寫分頁 Supply Status 的預設值
-    const string AppVersion = "B 1.74";     // 版本顯示 (視窗右上角),改版時修改這裡
+    const string AppVersion = "B 1.75";     // 版本顯示 (視窗右上角),改版時修改這裡
     TextBox tbToolQ, tbSupDate, tbSupTools;
     PdfDrawing pdf;                 // 匯入的單線圖
     List<string> pdfGases;          // 單線圖上的氣體 (GAS Name 只能選這些;null = 不限制)
@@ -2524,6 +2548,7 @@ class MainForm : Form
         BuildUpdateTab(tpU);
         BuildPdfTab(tpD);
         BuildFormTab(tpC);
+        if (fb[7] != null) fb[7].TextChanged += delegate { UpdateMailPreview(); };     // 排點日期改了,標題預覽跟著變
         foreach (TabPage tp2 in tabs.TabPages) RoundBox.WrapChildren(tp2);
         StretchPages();
         foreach (TabPage tp1 in tabs.TabPages) foreach (Control c1 in tp1.Controls) c1.Top += 12;   // 頁面上方多留空間
@@ -3444,7 +3469,7 @@ class MainForm : Form
 
         lvPts = new ListView
         {
-            Location = new Point(12, 226), Size = new Size(378, 182), View = View.Details,
+            Location = new Point(12, 226), Size = new Size(378, 110), View = View.Details,
             FullRowSelect = true, GridLines = true, MultiSelect = true, HideSelection = false
         };
         lvPts.Columns.Add("機台 / 簡碼", 90);
@@ -3455,16 +3480,188 @@ class MainForm : Form
         { if (e.Control && e.KeyCode == Keys.C) { e.SuppressKeyPress = true; Run(delegate { CopyPts(false); }); } };
         p.Controls.Add(lvPts);
 
-        Button c1 = new RoundButton { Text = "複製選取", Location = new Point(12, 416), Size = new Size(120, 34) };
-        Button c2 = new RoundButton { Text = "複製全部", Location = new Point(140, 416), Size = new Size(120, 34) };
+        Button c1 = new RoundButton { Text = "複製選取", Location = new Point(12, 344), Size = new Size(120, 34) };
+        Button c2 = new RoundButton { Text = "複製全部", Location = new Point(140, 344), Size = new Size(120, 34) };
         c1.Click += delegate { Run(delegate { CopyPts(false); }); };
         c2.Click += delegate { Run(delegate { CopyPts(true); }); };
         p.Controls.Add(c1); p.Controls.Add(c2);
         p.Controls.Add(new Label
         {
             Text = "雙擊或 Ctrl+C 複製",
-            Location = new Point(268, 424), AutoSize = true, ForeColor = Color.DimGray, Font = new Font("Microsoft JhengHei UI", 8.5f)
+            Location = new Point(268, 352), AutoSize = true, ForeColor = Color.DimGray, Font = new Font("Microsoft JhengHei UI", 8.5f)
         });
+
+        // ---- Mail 資訊 ----
+        p.Controls.Add(L("Mail 資訊", 12, 388));
+        cbMail = new RoundCombo { Location = new Point(12, 412), Size = new Size(120, 28), DropDownStyle = ComboBoxStyle.DropDownList };
+        cbMail.Items.AddRange(new object[] { "預排信", "修改信", "確認信" });
+        cbMail.SelectedIndex = 0;
+        cbMail.SelectedIndexChanged += delegate { UpdateMailPreview(); };
+        p.Controls.Add(cbMail);
+        Button mTo = new RoundButton { Text = "複製收件者", Location = new Point(140, 409), Size = new Size(120, 34) };
+        Button mCc = new RoundButton { Text = "複製 CC", Location = new Point(268, 409), Size = new Size(120, 34) };
+        Button mSub = new RoundButton { Text = "複製標題", Location = new Point(12, 449), Size = new Size(120, 34) };
+        Button mBody = new RoundButton { Text = "複製內文", Location = new Point(140, 449), Size = new Size(120, 34) };
+        mTo.Click += delegate { Run(delegate { CopyMailList("\u6536\u4ef6\u8005", "收件者"); }); };
+        mCc.Click += delegate { Run(delegate { CopyMailList("CC", "CC"); }); };
+        mSub.Click += delegate { Run(delegate { CopyMailText(true); }); };
+        mBody.Click += delegate { Run(delegate { CopyMailText(false); }); };
+        p.Controls.Add(mTo); p.Controls.Add(mCc); p.Controls.Add(mSub); p.Controls.Add(mBody);
+        lblMail = new Label { Location = new Point(12, 491), Size = new Size(378, 20), ForeColor = Color.DimGray, Font = new Font("Microsoft JhengHei UI", 8.5f), AutoEllipsis = true };
+        p.Controls.Add(lblMail);
+        UpdateMailPreview();
+    }
+
+    // ===== Mail 資訊:收件者清單放在 exe 旁邊的「Mail收件者.txt」(不放進原始碼,避免個資公開) =====
+    RoundCombo cbMail;
+    Label lblMail;
+    const string MailFile = "Mail\u6536\u4ef6\u8005.txt";
+
+    static string MailPath() { return System.IO.Path.Combine(System.IO.Path.GetDirectoryName(Application.ExecutablePath), MailFile); }
+
+    static string CleanMailLine(string ln)
+    {
+        ln = ln.Trim();
+        ln = Regex.Replace(ln, @"^\d+\s*[\.\u3001\)]\s*", "");                         // 去掉 1. 2. 3.
+        ln = ln.TrimEnd(new char[] { '\u3001', ',', ';', '\uFF1B', ' ', '\t' });          // 去掉結尾的 、 , ;
+        return ln.Trim();
+    }
+
+    // 區段:[收件者]、[CC];回傳該區段的地址 (以 "; " 相連,Outlook 可直接貼上)
+    static string ReadMailList(string section, out bool fileMissing)
+    {
+        fileMissing = false;
+        string path = MailPath();
+        if (!System.IO.File.Exists(path)) { fileMissing = true; return ""; }
+        string[] lines = System.IO.File.ReadAllText(path, Encoding.UTF8).Replace("\r", "").Split(new char[] { '\n' });
+        List<string> got = new List<string>();
+        bool inSec = false;
+        foreach (string raw in lines)
+        {
+            string t = raw.Trim();
+            if (t.StartsWith("[") && t.EndsWith("]")) { inSec = string.Equals(t.Substring(1, t.Length - 2).Trim(), section, StringComparison.OrdinalIgnoreCase); continue; }
+            if (!inSec || t.Length == 0 || t.StartsWith("#")) continue;
+            string c = CleanMailLine(t);
+            if (c.Length > 0) got.Add(c);
+        }
+        return string.Join("; ", got.ToArray());
+    }
+
+    void CopyMailList(string section, string label)
+    {
+        bool missing;
+        string text = ReadMailList(section, out missing);
+        if (missing)
+        {
+            try
+            {
+                System.IO.File.WriteAllText(MailPath(), "# 每行一位,格式:名稱 <信箱>;可以保留 1. 2. 3. 與結尾的頓號,複製時會自動去掉。\r\n[\u6536\u4ef6\u8005]\r\n\r\n[CC]\r\n", new UTF8Encoding(true));
+            }
+            catch (Exception) { }
+            SetStatus(false, "找不到「" + MailFile + "」,已在 exe 旁建立空白範本,請把收件者與 CC 貼進去再按一次。");
+            return;
+        }
+        if (text.Length == 0) { SetStatus(false, MailFile + " 的 [" + section + "] 區段是空的。"); return; }
+        Clipboard.SetText(text);
+        SetStatus(true, "已複製" + label + " (" + text.Split(new char[] { ';' }).Length + " 位),可直接貼到信件。");
+    }
+
+    // 信件資料:優先用匯入的表單 (圖框),沒有就用單線圖
+    class MailData { public string Micap = "", Tool = "", Pos = "", Bay = "", Odd = "", Area = "", Dept = "", Book = ""; }
+
+    MailData GetMailData()
+    {
+        MailData m = new MailData();
+        if (form != null)
+        {
+            m.Micap = form.Pick("Micap No.", "Micap_id", "MICAP_ID");
+            m.Tool = form.Pick("LOCATION_ID", "EQ Name"); if (m.Tool.Length == 0) m.Tool = form.Tool;
+            m.Pos = form.Pick("\u67f1\u4f4d"); m.Bay = form.Pick("BAY\u4f4d", "Bay ID");
+            m.Odd = form.Pick("\u6703\u52d8\u65e5\u671f", "MiCAP ODD");
+            m.Area = form.Pick("\u5340\u57df", "Location"); m.Dept = form.Pick("AREA/DEPT", "Area");
+        }
+        if (pdf != null)
+        {
+            if (m.Tool.Length == 0) m.Tool = pdf.Tool;
+            if (m.Pos.Length == 0) m.Pos = pdf.Pos;
+            if (m.Odd.Length == 0) m.Odd = pdf.Odd;
+            if (m.Area.Length == 0) m.Area = pdf.AreaCode;
+            if (m.Dept.Length == 0) m.Dept = pdf.Dept;
+        }
+        if (bookFile != null) m.Book = bookFile.FileName;
+        return m;
+    }
+
+    static string BookTitle(string fileName)
+    {
+        string n = System.IO.Path.GetFileNameWithoutExtension(fileName ?? "");
+        n = Regex.Replace(n, @"^[0-9a-fA-F]{8}-(?=[A-Za-z])", "");                    // 去掉上傳時加的前綴
+        n = Regex.Replace(n, @"_(\d{8})$", "~$1").Replace("_", " ").Replace("~", "_");  // A3-SG_TAKE_OFF_BOOK_20261014 -> A3-SG TAKE OFF BOOK_20261014
+        return n;
+    }
+
+    // 回傳 false 表示有欄位缺資料 (missing 列出缺什麼)
+    void BuildMail(out string subject, out string body, out string missing)
+    {
+        MailData m = GetMailData();
+        List<string> miss = new List<string>();
+        string book = BookTitle(m.Book);
+        if (book.Length == 0) { miss.Add("Book"); book = (Regex.IsMatch(m.Area, @"^A3-2", RegexOptions.IgnoreCase) ? "A3-2-SG" : "A3-SG") + " TAKE OFF BOOK_00000000"; }
+        // 標題的日期 = 「自動填寫」頁填的承商排點日期 (沒填才用 Book 檔名上的日期)
+        string d8 = "";
+        try
+        {
+            Match dm = Regex.Match(fb[7].Text, @"(\d{4})\s*/\s*(\d{1,2})\s*/\s*(\d{1,2})");
+            if (dm.Success) d8 = dm.Groups[1].Value + int.Parse(dm.Groups[2].Value).ToString("00") + int.Parse(dm.Groups[3].Value).ToString("00");
+        }
+        catch (Exception) { }
+        if (d8.Length == 0) { Match bm = Regex.Match(book, @"_(\d{8})$"); if (bm.Success && m.Book.Length > 0) d8 = bm.Groups[1].Value; }
+        if (d8.Length == 0) { miss.Add("承商排點日期"); d8 = "\u3010日期\u3011"; }
+        book = Regex.Replace(book, @"_\d{8}$", "") + "_" + d8;
+        string dept = Regex.Replace(m.Dept.Trim(), @"^F\d+[A-Za-z]?\s+", "");
+        if (dept.Length == 0) { miss.Add("AREA/DEPT"); dept = "\u88fd\u7a0b"; }
+        string micap = m.Micap, tool = m.Tool, odd = m.Odd;
+        if (micap.Length == 0) { miss.Add("Micap No."); micap = "\u3010Micap\u3011"; }
+        if (tool.Length == 0) { miss.Add("機台"); tool = "\u3010機台\u3011"; }
+        if (odd.Length == 0) { miss.Add("ODD"); odd = "\u3010ODD\u3011"; }
+        string pos = m.Pos;
+        if (pos.Length == 0) { miss.Add("柱位"); pos = "\u3010柱位\u3011"; }
+        else if (m.Bay.Length > 0) pos += "(" + m.Bay + ")";
+
+        int kind = cbMail.SelectedIndex;                 // 0 預排、1 修改、2 確認
+        subject = book;
+        if (kind != 2)
+        {
+            subject += " \u6392\u9ede\u898f\u5247\u8aaa\u660e_" + dept + "*1";
+            Match a = Regex.Match(m.Area + " " + book, @"A3-(2[A-Za-z])", RegexOptions.IgnoreCase);
+            if (Regex.IsMatch(book, @"^A3-2-") || a.Success)
+            {
+                string sfx = a.Success ? a.Groups[1].Value.ToUpper() : "2?";
+                subject += " \u9810\u6392\u78ba\u8a8d(" + sfx + ")";
+            }
+        }
+        string tail = kind == 0 ? "\u9810\u6392\u5982\u4e0b" : kind == 1 ? "\u4fee\u6539\u5982\u4e0b" : "\u78ba\u8a8d\u5982\u4e0b";
+        body = "Dear sir:\r\nTAKE OFF BOOK \u66f4\u65b0\r\n\u4f7f\u7528\u7387\u66f4\u65b0\u5982\u4e0b\r\n\r\n"
+             + micap + " " + tool + " \u67f1\u4f4d" + pos + " ODD " + odd + "\r\n\r\n"
+             + micap + " " + tool + " " + tail + "\r\n";
+        missing = string.Join("、", miss.ToArray());
+    }
+
+    void UpdateMailPreview()
+    {
+        if (lblMail == null) return;
+        try { string sj, bd, ms; BuildMail(out sj, out bd, out ms); lblMail.Text = "標題:" + sj; }
+        catch (Exception) { lblMail.Text = ""; }
+    }
+
+    void CopyMailText(bool subjectOnly)
+    {
+        string sj, bd, ms;
+        BuildMail(out sj, out bd, out ms);
+        Clipboard.SetText(subjectOnly ? sj : bd);
+        string note = ms.Length > 0 ? ("\n缺少:" + ms + " (已用【】標示,請貼上後自行補)。可先匯入 Book、表單或單線圖。") : "";
+        SetStatus(ms.Length == 0, (subjectOnly ? "已複製標題:" + sj : "已複製內文。") + note);
+        UpdateMailPreview();
     }
 
 
