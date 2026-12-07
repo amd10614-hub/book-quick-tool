@@ -1,0 +1,5164 @@
+using System;
+using System.Collections.Generic;
+using System.Text;
+using System.Text.RegularExpressions;
+using System.Drawing;
+using System.Globalization;
+using System.Reflection;
+using System.Runtime.InteropServices;
+using System.Windows.Forms;
+
+[assembly: AssemblyTitle("Quick book")]
+[assembly: AssemblyProduct("Quick book")]
+[assembly: AssemblyDescription("Excel 輔助工具:VMB 點位的篩選、填寫與整理")]
+[assembly: AssemblyVersion("1.72.0.0")]
+
+// ===== 以晚期繫結 (late binding) 控制執行中的 Excel,不需要安裝任何元件 =====
+static class Xl
+{
+    // 連到「已經開啟」的 Excel (使用 .NET 內建的 Marshal.GetActiveObject)
+    public static object App()
+    {
+        try { return Marshal.GetActiveObject("Excel.Application"); }
+        catch (COMException) { throw new Exception("找不到執行中的 Excel,請先開啟 Excel 檔案。"); }
+    }
+
+    public static object Get(object o, string name, params object[] args)
+    { return o.GetType().InvokeMember(name, BindingFlags.GetProperty, null, o, args); }
+
+    public static void Set(object o, string name, params object[] args)
+    { o.GetType().InvokeMember(name, BindingFlags.SetProperty, null, o, args); }
+
+    public static object Call(object o, string name, params object[] args)
+    { return o.GetType().InvokeMember(name, BindingFlags.InvokeMethod | BindingFlags.GetProperty, null, o, args); }
+
+    public static object Method(object o, string name, params object[] args)
+    { return o.GetType().InvokeMember(name, BindingFlags.InvokeMethod, null, o, args); }
+
+    public static int Int(object o) { return Convert.ToInt32(o); }
+
+    public static string Msg(Exception e)
+    {
+        while (e.InnerException != null) e = e.InnerException;
+        COMException ce = e as COMException;
+        if (ce != null && (((uint)ce.ErrorCode) == 0x80010001u || ((uint)ce.ErrorCode) == 0x800AC472u))
+            return "Excel 忙碌中,請先結束儲存格編輯狀態 (按 Enter 或 Esc) 再試一次。";
+        return e.Message;
+    }
+}
+
+// ===== 讀取工作表資料 (依標題名稱找欄位,忽略空白與大小寫) =====
+class SheetData
+{
+    public object App, Ws;
+    public int R0, C0, NR, NC, HR, TopHR, LastRow, LastCol;   // HR=最下面的標題列 (資料從下一列開始),TopHR=最上面的標題列
+    public object[,] V;
+    public Dictionary<string, int> Col = new Dictionary<string, int>();
+    public const string PipeHeader = "Pipe Length(M)";   // 實際標題是一整格含換行的長文字,以關鍵字比對
+    public List<int> PipeCols = new List<int>();         // 標題符合下列指定格式的管線長度欄
+
+    // 只有標題「整格內容」等於下列其中一種,才視為管線長度欄 (空白、換行、大小寫不拘)
+    static readonly string[] PipeForms = {
+        "GC→VMB GC→VDB VDB→VMB VMB→VMB Stick→Tool Stick→R.B Stick→V.PPipe Length(M)",
+        "VDB→VMB Stick→Tool Stick→R.B Stick→V.P Pipe Length (M)" };
+    static readonly HashSet<string> PipeFormSet = MakePipeSet();
+    static HashSet<string> MakePipeSet()
+    {
+        HashSet<string> set = new HashSet<string>();
+        foreach (string f in PipeForms) set.Add(Norm(f));
+        return set;
+    }
+
+    // 管線長度欄的代號:"Pipe Length(M)#k" 代表第 k 個管線長度欄
+    public int ColOf(string header)
+    {
+        string pre = PipeHeader + "#";
+        if (header.StartsWith(pre)) return PipeCols[int.Parse(header.Substring(pre.Length))];
+        return Need(header);
+    }
+
+    public static string ShowName(string header)
+    {
+        int i = header.IndexOf('#');
+        return i > 0 ? header.Substring(0, i) : header;
+    }
+
+    public static string Norm(string s)
+    {
+        if (s == null) return "";
+        s = s.Replace("->", "→").Replace("➔", "→").Replace("➜", "→").Replace("→", "→");
+        StringBuilder sb = new StringBuilder();
+        foreach (char ch in s) if (!char.IsWhiteSpace(ch)) sb.Append(char.ToLowerInvariant(ch));
+        return sb.ToString();
+    }
+
+    public static string Txt(object v)
+    {
+        if (v == null) return "";
+        if (v is double)
+        {
+            double d = (double)v;
+            if (d == Math.Floor(d) && Math.Abs(d) < 1e15) return ((long)d).ToString(CultureInfo.InvariantCulture);
+            return d.ToString("R", CultureInfo.InvariantCulture);
+        }
+        return Convert.ToString(v, CultureInfo.InvariantCulture).Trim();
+    }
+
+    public string Cell(int row, int col) { if (col <= 0) return ""; return Txt(V[row - R0, col - C0]); }
+    public int FindStick() { int c; return Find("VMBStick", out c) ? c : 0; }   // 沒有 Stick 欄 (單獨氣源點) 時回傳 0
+
+    // 別名:不同 Excel 對同一個欄位可能有不同的標題
+    static readonly Dictionary<string, string[]> Alias = new Dictionary<string, string[]>
+    {
+        { Norm("Source /Tool Code"), new string[] { "EQ Name", "Tool Code" } },
+        { Norm("VMB Code"), new string[] { "Take off or VMB", "[VMB][Submain]Code" } },
+        { Norm("VMBStick"), new string[] { "Stick" } },
+        { Norm("CLOM"), new string[] { "Micap_id" } },
+        { Norm("ODD Date"), new string[] { "ODD" } },
+    };
+
+    public bool Find(string header, out int c)
+    {
+        if (Col.TryGetValue(Norm(header), out c)) return true;
+        string[] al;
+        if (Alias.TryGetValue(Norm(header), out al))
+            foreach (string a in al)
+                if (Col.TryGetValue(Norm(a), out c)) return true;
+        c = 0;
+        return false;
+    }
+
+    public int Need(string header)
+    {
+        int c;
+        if (Find(header, out c)) return c;
+        string[] al;
+        string extra = Alias.TryGetValue(Norm(header), out al) ? " (或 " + string.Join("、", al) + ")" : "";
+        throw new Exception("找不到欄位標題:" + header + extra);
+    }
+
+    public static string SheetKey()
+    {
+        object app = Xl.App();
+        object ws = Xl.Get(app, "ActiveSheet");
+        object wb = Xl.Get(app, "ActiveWorkbook");
+        return Convert.ToString(Xl.Get(wb, "Name")) + "|" + Convert.ToString(Xl.Get(ws, "Name")) + "|" +
+               Convert.ToString(Xl.Get(Xl.Get(ws, "UsedRange"), "Address"));
+    }
+
+    public static SheetData Load(object ws)
+    {
+        SheetData sd = new SheetData();
+        sd.App = Xl.App();
+        sd.Ws = ws != null ? ws : Xl.Get(sd.App, "ActiveSheet");
+        object used = Xl.Get(sd.Ws, "UsedRange");
+        sd.R0 = Xl.Int(Xl.Get(used, "Row"));
+        sd.C0 = Xl.Int(Xl.Get(used, "Column"));
+        sd.NR = Xl.Int(Xl.Get(Xl.Get(used, "Rows"), "Count"));
+        sd.NC = Xl.Int(Xl.Get(Xl.Get(used, "Columns"), "Count"));
+        object raw = Xl.Get(used, "Value2");
+        sd.V = new object[sd.NR, sd.NC];
+        Array arr = raw as Array;
+        if (arr != null)
+        {
+            int l0 = arr.GetLowerBound(0), l1 = arr.GetLowerBound(1);
+            for (int i = 0; i < sd.NR; i++)
+                for (int j = 0; j < sd.NC; j++) sd.V[i, j] = arr.GetValue(l0 + i, l1 + j);
+        }
+        else sd.V[0, 0] = raw;
+
+        string[] keys = { "VMB Scada Status", "Tool Location", "VMB Area", "GAS Name", "Supply Status", "VMB Code", "VMBStick",
+                          "Take off or VMB", "[VMB][Submain]Code", "Stick", "EQ Name", "Tool Code", "Source /Tool Code", "CLOM", "Micap_id" };
+        HashSet<string> set = new HashSet<string>();
+        foreach (string k in keys) set.Add(Norm(k));
+
+        int best = -1, bestCnt = 0;
+        for (int i = 0; i < Math.Min(sd.NR, 50); i++)
+        {
+            int cnt = 0;
+            for (int j = 0; j < sd.NC; j++) if (set.Contains(Norm(Txt(sd.V[i, j])))) cnt++;
+            if (cnt > bestCnt) { bestCnt = cnt; best = i; }
+        }
+        if (best < 0 || bestCnt < 2)
+            throw new Exception("在目前工作表找不到標題列 (需要 VMB Code / Take off or VMB、VMBStick / Stick、Source /Tool Code / EQ Name 等欄位)。請先切換到資料所在的工作表。");
+
+        for (int j = 0; j < sd.NC; j++)
+        {
+            string n = Norm(Txt(sd.V[best, j]));
+            if (n.Length > 0 && !sd.Col.ContainsKey(n)) sd.Col[n] = sd.C0 + j;
+        }
+        // 兩層標題 (例如上層是群組標題、下層是子標題):相鄰列只要也有 2 個以上已知標題,就一併當成標題列
+        int top = best, bottom = best;
+        foreach (int rr in new int[] { best - 1, best + 1 })
+        {
+            if (rr < 0 || rr >= sd.NR) continue;
+            int cnt2 = 0;
+            for (int j = 0; j < sd.NC; j++) if (set.Contains(Norm(Txt(sd.V[rr, j])))) cnt2++;
+            if (cnt2 < 2) continue;
+            for (int j = 0; j < sd.NC; j++)
+            {
+                string n = Norm(Txt(sd.V[rr, j]));
+                if (n.Length > 0 && !sd.Col.ContainsKey(n)) sd.Col[n] = sd.C0 + j;
+            }
+            if (rr < top) top = rr;
+            if (rr > bottom) bottom = rr;
+        }
+        sd.HR = sd.R0 + bottom;
+        sd.TopHR = sd.R0 + top;
+        // 管線長度欄:標題整格內容必須是指定的兩種之一 (見 PipeForms),標題列及其上下一列都會找。
+        string pipeKey = Norm(PipeHeader);
+        foreach (int rr in new int[] { best, best - 1, best + 1 })
+        {
+            if (rr < 0 || rr >= sd.NR) continue;
+            for (int j = 0; j < sd.NC; j++)
+            {
+                string n = Norm(Txt(sd.V[rr, j]));
+                if (PipeFormSet.Contains(n) && !sd.PipeCols.Contains(sd.C0 + j))
+                    sd.PipeCols.Add(sd.C0 + j);
+            }
+        }
+        sd.PipeCols.Sort();
+        if (sd.PipeCols.Count > 0) sd.Col[pipeKey] = sd.PipeCols[0];
+        sd.LastRow = sd.R0 + sd.NR - 1;
+        sd.LastCol = sd.C0 + sd.NC - 1;
+        return sd;
+    }
+}
+
+class Cand
+{
+    public int Row, Dist = -1;
+    public string Code, Stick;
+    public Group Grp;
+    public bool Single;   // 單獨氣源點 (不在閥箱內)
+    public bool NoPos;    // 無法得知是幾柱、數字多少 (例:A2-CO2-L25-2-02-44),不計算差值
+    public override string ToString()
+    { return Code + (Dist >= 0 ? "    差值 " + Dist : "") + "    VMBStick: " + Stick; }
+    public string Label()
+    {
+        string d = Dist >= 0 ? "差值 " + Dist : "";
+        if (Stick.Length == 0) return Code + (d.Length > 0 ? "    (" + d + ")" : "");
+        return Stick + "    (" + Code + (d.Length > 0 ? "," + d : "") + ")";
+    }
+}
+
+// 一組 = 一個閥箱 = 一個 VMB Code (內含 S1~S8,有些到 S10 或更多,少數只有 S1~S4;Stick 依編號數字排序)
+class Group
+{
+    public string Code;
+    public int Dist = -1;
+    public int Total, Used;                 // 該 VMB Code 在整張表的總點數 / 已使用點數
+    public List<Cand> Sticks = new List<Cand>();   // 篩選後仍符合條件的 Stick (依編號排序)
+    public bool Single;                      // 單獨氣源點 (一個點就是一組)
+    public bool Started { get { return Used > 0; } }
+
+    public static int StickNum(string s)
+    {
+        Match m = Regex.Match(s, @"(\d+)");
+        return m.Success ? int.Parse(m.Groups[1].Value) : int.MaxValue;
+    }
+
+    public static int CmpStick(Cand a, Cand b)
+    {
+        int d = StickNum(a.Stick).CompareTo(StickNum(b.Stick));
+        return d != 0 ? d : string.Compare(a.Stick, b.Stick, StringComparison.OrdinalIgnoreCase);
+    }
+
+    // 優先順序:差值小的優先 -> 剩餘少的優先 -> (同樣時)已開始使用的優先 -> 代碼
+    public static int CmpPriority(Group a, Group b)
+    {
+        int d = a.Dist.CompareTo(b.Dist);
+        if (d != 0) return d;
+        d = a.Sticks.Count.CompareTo(b.Sticks.Count);
+        if (d != 0) return d;
+        if (a.Started != b.Started) return a.Started ? -1 : 1;
+        return string.Compare(a.Code, b.Code, StringComparison.OrdinalIgnoreCase);
+    }
+
+    string SticksText()
+    {
+        List<int> nums = new List<int>();
+        bool ok = true;
+        foreach (Cand c in Sticks)
+        {
+            Match m = Regex.Match(c.Stick, @"^[Ss](\d+)$");
+            if (!m.Success) { ok = false; break; }
+            nums.Add(int.Parse(m.Groups[1].Value));
+        }
+        if (ok && nums.Count >= 3)
+        {
+            bool contig = true;
+            for (int i = 0; i < nums.Count; i++) if (nums[i] != nums[0] + i) contig = false;
+            if (contig) return "S" + nums[0] + "~S" + nums[nums.Count - 1];
+        }
+        StringBuilder sb = new StringBuilder();
+        foreach (Cand c in Sticks) { if (sb.Length > 0) sb.Append(' '); sb.Append(c.Stick); }
+        return sb.ToString();
+    }
+
+    public override string ToString()
+    {
+        if (Single) return Code + "   差" + Dist + "   單獨氣源點";
+        return Code + "   差" + Dist + "   剩" + Sticks.Count + " (" + SticksText() + ")   已用" + Used + "/" + Total;
+    }
+}
+
+// 資料表中的一個點位 (一列)
+class RowItem
+{
+    public int Row;
+    public string Code, Stick, Tool, Mach, Supply, Dept;
+    public string Key { get { return Stick.Length > 0 ? Code + "-" + Stick : Code; } }
+    public override string ToString()
+    {
+        string tag = Tool.Length > 0 ? Tool : Supply;
+        return tag.Length > 0 ? Key + "   [" + tag + "]" : Key;
+    }
+}
+
+// 可打字篩選的下拉選單 (輸入的文字只要出現在項目中就會列出)
+class SearchCombo
+{
+    public ComboBox Cb;
+    List<RowItem> all = new List<RowItem>();
+    bool busy;
+    const int MaxShow = 200;
+
+    public SearchCombo(ComboBox cb)
+    {
+        Cb = cb;
+        cb.DropDownStyle = ComboBoxStyle.DropDown;
+        cb.TextUpdate += delegate { OnType(); };
+    }
+
+    public void SetItems(List<RowItem> items)
+    {
+        all = items;
+        busy = true;
+        Cb.Items.Clear();
+        int n = 0;
+        foreach (RowItem r in all) { if (n++ >= MaxShow) break; Cb.Items.Add(r); }
+        Cb.Text = "";
+        busy = false;
+    }
+
+    void OnType()
+    {
+        if (busy) return;
+        busy = true;
+        string t = Cb.Text;
+        int sel = Cb.SelectionStart;
+        List<object> hit = new List<object>();
+        foreach (RowItem r in all)
+        {
+            if (t.Length == 0 || r.ToString().IndexOf(t, StringComparison.OrdinalIgnoreCase) >= 0)
+            {
+                hit.Add(r);
+                if (hit.Count >= MaxShow) break;
+            }
+        }
+        Cb.BeginUpdate();
+        Cb.Items.Clear();
+        Cb.Items.AddRange(hit.ToArray());
+        Cb.EndUpdate();
+        Cb.Text = t;
+        Cb.SelectionStart = sel;
+        Cb.SelectionLength = 0;
+        Cb.DroppedDown = hit.Count > 0;
+        Cursor.Current = Cursors.Default;
+        busy = false;
+    }
+
+    public RowItem Selected
+    {
+        get
+        {
+            RowItem r = Cb.SelectedItem as RowItem;
+            if (r != null) return r;
+            string t = Cb.Text.Trim();
+            if (t.Length == 0) return null;
+            foreach (RowItem x in all)
+                if (string.Equals(x.Key, t, StringComparison.OrdinalIgnoreCase) ||
+                    string.Equals(x.ToString(), t, StringComparison.OrdinalIgnoreCase)) return x;
+            return null;
+        }
+    }
+}
+
+// 可多選的下拉選單 (按一下展開,每個項目前面有勾選框)
+class MultiCombo : Button
+{
+    List<string> items = new List<string>();
+    List<string> chosen = new List<string>();
+    string placeholder = "";
+    bool busy;
+    string snapshot = "";
+    CheckedListBox clb;
+    ToolStripDropDown dd;
+    public event EventHandler Changed;
+
+    protected override void OnPaint(PaintEventArgs e)
+    {
+        Graphics g = e.Graphics;
+        g.Clear(Ui.ParentBg(this));
+        g.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
+        Rectangle r = new Rectangle(0, 0, Width - 1, Height - 1);
+        using (System.Drawing.Drawing2D.GraphicsPath p = Ui.Round(r, 5))
+        {
+            using (SolidBrush b = new SolidBrush(Enabled ? Color.White : Ui.Inset)) g.FillPath(b, p);
+            using (Pen pen = new Pen(Focused ? Ui.Teal : Ui.Line)) g.DrawPath(pen, p);
+        }
+        TextRenderer.DrawText(g, Text, Font, new Rectangle(Ui.P(8), 0, Width - Ui.P(14), Height), Enabled ? Ui.Txt : Ui.Muted,
+            TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis | TextFormatFlags.SingleLine | TextFormatFlags.NoPadding);
+    }
+    protected override void OnEnabledChanged(EventArgs e) { Invalidate(); base.OnEnabledChanged(e); }
+    protected override void OnTextChanged(EventArgs e) { Invalidate(); base.OnTextChanged(e); }
+    protected override void OnGotFocus(EventArgs e) { Invalidate(); base.OnGotFocus(e); }
+    protected override void OnLostFocus(EventArgs e) { Invalidate(); base.OnLostFocus(e); }
+
+    public MultiCombo()
+    {
+        SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
+        FlatStyle = FlatStyle.Flat;
+        FlatAppearance.BorderSize = 0;
+        Cursor = Cursors.Hand;
+        TextAlign = ContentAlignment.MiddleLeft;
+        Click += delegate { ShowDrop(); };
+        UpdateText();
+    }
+
+    public void SetItems(List<string> list)
+    {
+        items = new List<string>(list);
+        items.Sort(StringComparer.CurrentCultureIgnoreCase);
+        List<string> keep = new List<string>();
+        foreach (string c in chosen) if (items.Contains(c)) keep.Add(c);   // 保留仍然存在的已選項目
+        chosen = keep;
+        placeholder = "";
+        UpdateText();
+    }
+
+    public void Reset(string text)
+    {
+        items = new List<string>();
+        chosen = new List<string>();
+        placeholder = text;
+        Enabled = false;
+        UpdateText();
+    }
+
+    public void SetAllOnly() { Reset("(全部)"); }
+
+    public List<string> Selected { get { return new List<string>(chosen); } }
+    public List<string> Items { get { return new List<string>(items); } }
+    // 以程式設定已選項目 (不觸發 Changed)
+    public void SetSelected(List<string> sel)
+    {
+        List<string> keep = new List<string>();
+        foreach (string x in sel) if (items.Contains(x) && !keep.Contains(x)) keep.Add(x);
+        chosen = keep;
+        UpdateText();
+    }
+
+    void UpdateText()
+    {
+        string t;
+        if (placeholder.Length > 0) t = placeholder;
+        else if (chosen.Count == 0) t = "(全部)  ▾";
+        else if (chosen.Count == 1) t = chosen[0] + "  ▾";
+        else t = "已選 " + chosen.Count + " 項:" + string.Join("、", chosen.ToArray()) + "  ▾";
+        Text = t;
+    }
+
+    void ShowDrop()
+    {
+        if (!Enabled || items.Count == 0) return;
+        clb = new CheckedListBox { CheckOnClick = true, BorderStyle = BorderStyle.None, IntegralHeight = false, Font = Font };
+        clb.Items.Add("(全部)", chosen.Count == 0);
+        foreach (string it in items) clb.Items.Add(it, chosen.Contains(it));
+        int rows = Math.Min(items.Count + 1, 12);
+        clb.Size = new Size(Math.Max(Width, 240), rows * clb.ItemHeight + 6);
+        clb.ItemCheck += OnItemCheck;
+
+        ToolStripControlHost host = new ToolStripControlHost(clb);
+        host.Margin = Padding.Empty;
+        host.Padding = Padding.Empty;
+        host.AutoSize = false;
+        host.Size = clb.Size;
+        dd = new ToolStripDropDown();
+        dd.Padding = Padding.Empty;
+        dd.Items.Add(host);
+        dd.Closed += OnClosed;
+        snapshot = string.Join("\u0001", chosen.ToArray());
+        dd.Show(this, new Point(0, Height));
+    }
+
+    void OnItemCheck(object sender, ItemCheckEventArgs e)
+    {
+        if (busy) return;
+        if (e.Index == 0)
+        {
+            if (e.NewValue == CheckState.Checked) chosen.Clear();
+            else if (chosen.Count == 0) { e.NewValue = CheckState.Checked; return; }   // 「全部」不能直接取消勾選
+        }
+        else
+        {
+            string it = (string)clb.Items[e.Index];
+            if (e.NewValue == CheckState.Checked) { if (!chosen.Contains(it)) chosen.Add(it); }
+            else chosen.Remove(it);
+        }
+        UpdateText();
+        clb.BeginInvoke(new MethodInvoker(SyncChecks));
+    }
+
+    void SyncChecks()
+    {
+        if (clb == null || clb.IsDisposed) return;
+        busy = true;
+        clb.SetItemChecked(0, chosen.Count == 0);
+        for (int i = 1; i < clb.Items.Count; i++) clb.SetItemChecked(i, chosen.Contains((string)clb.Items[i]));
+        busy = false;
+    }
+
+    void OnClosed(object sender, ToolStripDropDownClosedEventArgs e)
+    {
+        string now = string.Join("\u0001", chosen.ToArray());
+        if (now != snapshot && Changed != null) Changed(this, EventArgs.Empty);
+    }
+}
+
+// 可打字慢慢篩選的下拉選單 (輸入的文字只要出現在項目中就會列出)
+class FilterCombo
+{
+    public ComboBox Cb;
+    List<string> all = new List<string>();
+    bool busy;
+    string prefix = "";      // 已輸入的前幾個氣體 (含最後一個分隔符號)
+    public const string AllText = "(全部)";
+    const int MaxShow = 1000;
+    static readonly char[] Seps = { ',', '，', '、', ';', '；', '\r', '\n' };
+
+    public FilterCombo(ComboBox cb)
+    {
+        Cb = cb;
+        cb.DropDownStyle = ComboBoxStyle.DropDown;
+        cb.TextUpdate += delegate { OnType(); };
+        cb.Leave += delegate { Normalize(); };
+        cb.SelectionChangeCommitted += delegate
+        {
+            if (busy || prefix.Length == 0) return;
+            string pre = prefix;
+            cb.BeginInvoke((MethodInvoker)delegate
+            {
+                string item = Cb.Text;
+                if (item == AllText) return;
+                busy = true; Cb.Text = pre + item; Cb.SelectionStart = Cb.Text.Length; prefix = ""; busy = false;
+            });
+        };
+    }
+
+    bool HasExact(string t)
+    {
+        foreach (string x in all) if (string.Equals(x, t, StringComparison.OrdinalIgnoreCase)) return true;
+        return false;
+    }
+
+    string Exact(string t)
+    {
+        foreach (string x in all) if (string.Equals(x, t, StringComparison.OrdinalIgnoreCase)) return x;
+        return null;
+    }
+
+    // 輸入的文字拆成多個氣體:整串剛好是一個氣體名稱 (例 HP H2) 就不拆;否則以逗號、頓號、分號或空白分開
+    List<string> Tokens(string text)
+    {
+        List<string> r = new List<string>();
+        string t = text.Trim();
+        if (t.Length == 0) return r;
+        if (HasExact(t)) { r.Add(t); return r; }
+        foreach (string part in t.Split(Seps))
+        {
+            string q = part.Trim();
+            if (q.Length == 0) continue;
+            if (HasExact(q)) { r.Add(q); continue; }
+            foreach (string w in q.Split(new char[] { ' ', '\t', '\u3000' }))
+                if (w.Length > 0) r.Add(w);
+        }
+        return r;
+    }
+
+    public void SetItems(List<string> items)
+    {
+        string prev = Cb.Text.Trim();
+        all = new List<string>(items);
+        all.Sort(StringComparer.CurrentCultureIgnoreCase);
+        busy = true;
+        prefix = "";
+        Fill("", true);
+        bool keep = false;
+        if (prev.Length > 0 && prev != AllText)
+        {
+            keep = true;
+            foreach (string t in Tokens(prev)) if (!HasExact(t)) keep = false;
+        }
+        Cb.Text = keep ? prev : AllText;
+        busy = false;
+    }
+
+    void Fill(string filter, bool withAll)
+    {
+        Cb.BeginUpdate();
+        Cb.Items.Clear();
+        if (filter.Length == 0 && withAll) Cb.Items.Add(AllText);
+        int n = 0;
+        foreach (string x in all)
+        {
+            if (filter.Length > 0 && x.IndexOf(filter, StringComparison.OrdinalIgnoreCase) < 0) continue;
+            Cb.Items.Add(x);
+            if (++n >= MaxShow) break;
+        }
+        Cb.EndUpdate();
+    }
+
+    void OnType()
+    {
+        if (busy) return;
+        busy = true;
+        string t = Cb.Text;
+        int sel = Cb.SelectionStart;
+        // 以最後一個分隔符號 (逗號、頓號、分號、空白) 之後的文字當作目前要找的氣體
+        // 若整串剛好是一個氣體名稱 (例 HP H2) 就整串比對
+        string filter, pre = "";
+        if (HasExact(t.Trim()) || (t.IndexOfAny(Seps) < 0 && t.IndexOf(' ') < 0))
+            filter = t.Trim();
+        else
+        {
+            int k = Math.Max(t.LastIndexOfAny(Seps), Math.Max(t.LastIndexOf(' '), t.LastIndexOf('\u3000')));
+            pre = t.Substring(0, k + 1);
+            filter = t.Substring(k + 1).Trim();
+        }
+        prefix = pre;
+        Fill(filter, pre.Length == 0);
+        Cb.Text = t;
+        Cb.SelectionStart = sel;
+        Cb.SelectionLength = 0;
+        Cb.DroppedDown = Cb.Items.Count > 0;
+        Cursor.Current = Cursors.Default;
+        busy = false;
+    }
+
+    // 離開欄位時:空白 -> 全部;不完整的名稱只剩唯一符合的項目 -> 自動帶入
+    void Normalize()
+    {
+        if (busy || !Cb.Enabled) return;
+        busy = true;
+        string t = Cb.Text.Trim();
+        if (t.Length == 0) Cb.Text = AllText;
+        else if (t != AllText)
+        {
+            List<string> toks = Tokens(t);
+            List<string> outv = new List<string>();
+            foreach (string tk in toks)
+            {
+                if (HasExact(tk)) { outv.Add(Exact(tk)); continue; }
+                string only = null; int n = 0;
+                foreach (string x in all)
+                    if (x.IndexOf(tk, StringComparison.OrdinalIgnoreCase) >= 0) { only = x; n++; }
+                outv.Add(n == 1 ? only : tk);
+            }
+            if (outv.Count > 0) Cb.Text = string.Join(", ", outv.ToArray());
+        }
+        prefix = "";
+        busy = false;
+    }
+
+    public bool Invalid
+    {
+        get
+        {
+            if (!Cb.Enabled) return false;
+            string t = Cb.Text.Trim();
+            if (t.Length == 0 || t == AllText) return false;
+            foreach (string tk in Tokens(t)) if (!HasExact(tk)) return true;
+            return false;
+        }
+    }
+
+    // 不在清單中的輸入 (給提示訊息用)
+    public string FirstInvalid()
+    {
+        foreach (string tk in Tokens(Cb.Text.Trim())) if (!HasExact(tk)) return tk;
+        return Cb.Text.Trim();
+    }
+
+    // null = 全部 (不篩選);多個氣體以 \u0001 相連
+    public string Value
+    {
+        get
+        {
+            if (!Cb.Enabled) return null;
+            string t = Cb.Text.Trim();
+            if (t.Length == 0 || t == AllText) return null;
+            List<string> v = new List<string>();
+            foreach (string tk in Tokens(t)) { string e = Exact(tk); if (e != null && !InListCI(v, e)) v.Add(e); }
+            return v.Count == 0 ? null : string.Join("\u0001", v.ToArray());
+        }
+    }
+
+    static bool InListCI(List<string> l, string x)
+    {
+        foreach (string y in l) if (string.Equals(y, x, StringComparison.OrdinalIgnoreCase)) return true;
+        return false;
+    }
+
+    public void Reset(string text)
+    {
+        busy = true;
+        all = new List<string>();
+        Cb.Items.Clear();
+        Cb.Text = text;
+        Cb.Enabled = false;
+        prefix = "";
+        busy = false;
+    }
+
+    public void SetAllOnly() { Reset(AllText); }
+}
+
+// ===== 單線圖 PDF 讀取 (不需安裝任何東西:自行解析 AutoCAD 輸出的 PDF 文字) =====
+class PdfRun { public double X, Y, Size; public string Text = ""; }
+
+class PdfGroup
+{
+    public string Gas = "", PipeSize = "", Code = "", Pressure = "", Flow = "", ChamberId = "", Chamber = "", Floor = "", PFAlt = "";
+    public string PF { get { return Pressure.Length > 0 ? Pressure + "/" + Flow : ""; } }
+}
+
+class PdfDrawing
+{
+    public string Tool = "", Odd = "", AreaCode = "", Floor = "", FileName = "", Dept = "", Eq = "", Pos = "";
+    public List<PdfGroup> Groups = new List<PdfGroup>();
+    public List<PdfRun> Runs = new List<PdfRun>();
+    public static PdfDrawing Last;
+
+    // ---------- PDF 結構 ----------
+    class PdfFile
+    {
+        public byte[] Data; public string L;
+        public Dictionary<int, string> Body = new Dictionary<int, string>();
+        public Dictionary<int, int> BodyStart = new Dictionary<int, int>();
+
+        public PdfFile(byte[] data)
+        {
+            Data = data;
+            L = Encoding.GetEncoding(28591).GetString(data);
+            foreach (Match m in Regex.Matches(L, @"(?<!\d)(\d+)\s+\d+\s+obj\b"))
+            {
+                int num = int.Parse(m.Groups[1].Value);
+                int st = m.Index + m.Length;
+                int sp = L.IndexOf("stream", st, StringComparison.Ordinal);
+                int eo = L.IndexOf("endobj", st, StringComparison.Ordinal);
+                if (eo < 0) continue;
+                if (sp >= 0 && sp < eo)
+                {
+                    int es = L.IndexOf("endstream", sp, StringComparison.Ordinal);
+                    eo = L.IndexOf("endobj", es >= 0 ? es : sp, StringComparison.Ordinal);
+                    if (eo < 0) continue;
+                }
+                Body[num] = L.Substring(st, eo - st);
+                BodyStart[num] = st;
+            }
+            // 壓縮物件串流 (ObjStm):把裡面的物件展開
+            List<int> osn = new List<int>();
+            foreach (int k in Body.Keys) { string dd = Dict(k); if (dd.IndexOf("/ObjStm", StringComparison.Ordinal) >= 0) osn.Add(k); }
+            foreach (int k in osn)
+            {
+                try
+                {
+                    string d = Dict(k);
+                    Match nm = Regex.Match(d, @"/N\s+(\d+)"), fm = Regex.Match(d, @"/First\s+(\d+)");
+                    if (!nm.Success || !fm.Success) continue;
+                    int n = int.Parse(nm.Groups[1].Value), first = int.Parse(fm.Groups[1].Value);
+                    string t = Encoding.GetEncoding(28591).GetString(Stream(k));
+                    MatchCollection hm = Regex.Matches(t.Substring(0, Math.Min(first, t.Length)), @"(\d+)\s+(\d+)");
+                    for (int i = 0; i < hm.Count && i < n; i++)
+                    {
+                        int num = int.Parse(hm[i].Groups[1].Value), off = int.Parse(hm[i].Groups[2].Value);
+                        int end = (i + 1 < hm.Count) ? first + int.Parse(hm[i + 1].Groups[2].Value) : t.Length;
+                        int begin = first + off;
+                        if (begin >= t.Length || end > t.Length || end < begin) continue;
+                        if (!Body.ContainsKey(num)) { Body[num] = t.Substring(begin, end - begin); BodyStart[num] = -1; }
+                    }
+                }
+                catch { }
+            }
+        }
+
+        public string Dict(int n)
+        {
+            string b; if (!Body.TryGetValue(n, out b)) return "";
+            int sp = b.IndexOf("stream", StringComparison.Ordinal);
+            return sp >= 0 ? b.Substring(0, sp) : b;
+        }
+
+        public byte[] Stream(int n)
+        {
+            string b; if (!Body.TryGetValue(n, out b)) return new byte[0];
+            int sp = b.IndexOf("stream", StringComparison.Ordinal);
+            if (sp < 0) return new byte[0];
+            int s = sp + 6;
+            if (s < b.Length && b[s] == '\r') s++;
+            if (s < b.Length && b[s] == '\n') s++;
+            int es = b.LastIndexOf("endstream", StringComparison.Ordinal);
+            if (es < s) es = b.Length;
+            int len = es - s;
+            while (len > 0 && (b[s + len - 1] == '\r' || b[s + len - 1] == '\n')) len--;
+            int abs = BodyStart[n] + s;
+            byte[] raw = new byte[len];
+            Array.Copy(Data, abs, raw, 0, len);
+            string d = b.Substring(0, sp);
+            if (d.IndexOf("FlateDecode", StringComparison.Ordinal) >= 0) return Inflate(raw);
+            if (Regex.IsMatch(d, @"/Filter\s*(\[\s*)?/\w+") && d.IndexOf("/Filter", StringComparison.Ordinal) >= 0)
+                throw new Exception("這份 PDF 的內容壓縮方式目前無法讀取。");
+            return raw;
+        }
+
+        static byte[] Inflate(byte[] raw)
+        {
+            using (System.IO.MemoryStream ms = new System.IO.MemoryStream(raw, 2, raw.Length - 2))
+            using (System.IO.Compression.DeflateStream ds = new System.IO.Compression.DeflateStream(ms, System.IO.Compression.CompressionMode.Decompress))
+            using (System.IO.MemoryStream outp = new System.IO.MemoryStream())
+            {
+                byte[] buf = new byte[8192]; int r;
+                while ((r = ds.Read(buf, 0, buf.Length)) > 0) outp.Write(buf, 0, r);
+                return outp.ToArray();
+            }
+        }
+    }
+
+    class FontMap { public Dictionary<int, string> Map = new Dictionary<int, string>(); public int Len = 2; }
+
+    static string HexToUtf16(string hex)
+    {
+        if (hex.Length % 4 != 0) hex = hex.PadLeft(hex.Length + (4 - hex.Length % 4), '0');
+        StringBuilder sb = new StringBuilder();
+        for (int i = 0; i < hex.Length; i += 4) sb.Append((char)Convert.ToInt32(hex.Substring(i, 4), 16));
+        return sb.ToString();
+    }
+
+    static FontMap ParseCMap(string t)
+    {
+        FontMap fm = new FontMap();
+        Match cs = Regex.Match(t, @"begincodespacerange\s*<([0-9A-Fa-f]+)>");
+        if (cs.Success) fm.Len = Math.Max(1, cs.Groups[1].Value.Length / 2);
+        foreach (Match blk in Regex.Matches(t, @"beginbfchar(.*?)endbfchar", RegexOptions.Singleline))
+            foreach (Match m in Regex.Matches(blk.Groups[1].Value, @"<([0-9A-Fa-f]+)>\s*<([0-9A-Fa-f]+)>"))
+                fm.Map[Convert.ToInt32(m.Groups[1].Value, 16)] = HexToUtf16(m.Groups[2].Value);
+        foreach (Match blk in Regex.Matches(t, @"beginbfrange(.*?)endbfrange", RegexOptions.Singleline))
+            foreach (Match m in Regex.Matches(blk.Groups[1].Value, @"<([0-9A-Fa-f]+)>\s*<([0-9A-Fa-f]+)>\s*(\[[^\]]*\]|<[0-9A-Fa-f]+>)"))
+            {
+                int lo = Convert.ToInt32(m.Groups[1].Value, 16), hi = Convert.ToInt32(m.Groups[2].Value, 16);
+                string dst = m.Groups[3].Value;
+                if (dst[0] == '[')
+                {
+                    int k = lo;
+                    foreach (Match d in Regex.Matches(dst, @"<([0-9A-Fa-f]+)>")) { if (k > hi) break; fm.Map[k++] = HexToUtf16(d.Groups[1].Value); }
+                }
+                else
+                {
+                    string b = HexToUtf16(dst.Substring(1, dst.Length - 2));
+                    for (int c = lo; c <= hi && c - lo < 70000; c++)
+                    {
+                        if (b.Length == 0) break;
+                        char[] ch = b.ToCharArray();
+                        ch[ch.Length - 1] = (char)(ch[ch.Length - 1] + (c - lo));
+                        fm.Map[c] = new string(ch);
+                    }
+                }
+            }
+        return fm;
+    }
+
+    // ---------- 內容串流:取出每一段文字與位置 ----------
+    class PStr { public byte[] B; }
+
+    static List<object> Tokens(string c)
+    {
+        List<object> res = new List<object>();
+        int i = 0, n = c.Length;
+        List<List<object>> arr = new List<List<object>>();
+        while (i < n)
+        {
+            char ch = c[i];
+            if (char.IsWhiteSpace(ch) || ch == '\0') { i++; continue; }
+            object tok = null;
+            if (ch == '%') { while (i < n && c[i] != '\n' && c[i] != '\r') i++; continue; }
+            else if (ch == '[') { arr.Add(new List<object>()); i++; continue; }
+            else if (ch == ']')
+            {
+                i++;
+                if (arr.Count > 0) { tok = arr[arr.Count - 1]; arr.RemoveAt(arr.Count - 1); } else continue;
+            }
+            else if (ch == '<' && i + 1 < n && c[i + 1] == '<') { i += 2; continue; }
+            else if (ch == '>' && i + 1 < n && c[i + 1] == '>') { i += 2; continue; }
+            else if (ch == '<')
+            {
+                int e = c.IndexOf('>', i);
+                if (e < 0) break;
+                string hex = Regex.Replace(c.Substring(i + 1, e - i - 1), @"\s+", "");
+                if (hex.Length % 2 == 1) hex += "0";
+                byte[] b = new byte[hex.Length / 2];
+                for (int k = 0; k < b.Length; k++) b[k] = Convert.ToByte(hex.Substring(k * 2, 2), 16);
+                tok = new PStr { B = b };
+                i = e + 1;
+            }
+            else if (ch == '(')
+            {
+                List<byte> b = new List<byte>(); int depth = 1; i++;
+                while (i < n && depth > 0)
+                {
+                    char x = c[i];
+                    if (x == '\\' && i + 1 < n)
+                    {
+                        char y = c[i + 1]; i += 2;
+                        if (y == 'n') b.Add(10); else if (y == 'r') b.Add(13); else if (y == 't') b.Add(9);
+                        else if (y == 'b') b.Add(8); else if (y == 'f') b.Add(12);
+                        else if (y >= '0' && y <= '7')
+                        {
+                            int v = y - '0', cnt = 1;
+                            while (cnt < 3 && i < n && c[i] >= '0' && c[i] <= '7') { v = v * 8 + (c[i] - '0'); i++; cnt++; }
+                            b.Add((byte)v);
+                        }
+                        else if (y == '\r' || y == '\n') { }
+                        else b.Add((byte)y);
+                        continue;
+                    }
+                    if (x == '(') depth++;
+                    else if (x == ')') { depth--; if (depth == 0) { i++; break; } }
+                    b.Add((byte)x); i++;
+                }
+                tok = new PStr { B = b.ToArray() };
+            }
+            else
+            {
+                int s = i;
+                if (ch == '/') i++;
+                while (i < n && !char.IsWhiteSpace(c[i]) && "[]<>()/%".IndexOf(c[i]) < 0) i++;
+                string w = c.Substring(s, i - s);
+                double d;
+                if (ch != '/' && double.TryParse(w, NumberStyles.Float, CultureInfo.InvariantCulture, out d)) tok = d;
+                else tok = w;
+            }
+            if (tok == null) continue;
+            if (arr.Count > 0) arr[arr.Count - 1].Add(tok); else res.Add(tok);
+        }
+        return res;
+    }
+
+    // 有些 PDF 字型的對照表把英數字整體位移了 0x101 (例如 "1/4" 變成 "Ĳİ4ģ"),在這裡還原
+    static string FixShift(string t)
+    {
+        bool any = false;
+        foreach (char ch in t) if (ch >= '\u0121' && ch <= '\u017f') { any = true; break; }
+        if (!any) return t;
+        StringBuilder sb = new StringBuilder();
+        foreach (char ch in t) sb.Append(ch >= '\u0121' && ch <= '\u017f' ? (char)(ch - 0x101) : ch);
+        return sb.ToString();
+    }
+
+    static string Decode(object o, FontMap fm)
+    {
+        PStr s = o as PStr; if (s == null) return "";
+        StringBuilder sb = new StringBuilder();
+        int len = fm != null ? fm.Len : 1;
+        for (int i = 0; i + len <= s.B.Length; i += len)
+        {
+            int code = 0;
+            for (int k = 0; k < len; k++) code = code * 256 + s.B[i + k];
+            string t;
+            if (fm != null && fm.Map.TryGetValue(code, out t)) sb.Append(t);
+            else if (len == 1 && code >= 32) sb.Append((char)code);
+            else if (len == 2 && code >= 0x121 && code <= 0x17f) sb.Append((char)(code - 0x101));   // 細明體/新細明體:對照表漏列時,字形編號 = ASCII + 0x101
+        }
+        return sb.ToString();
+    }
+
+    static PdfRun MakeRun(double e, double f, double size, double a, double b, double c, double d, double A, double B, double C, double D, double E, double F, string txt)
+    {
+        PdfRun r = new PdfRun();
+        r.X = e * A + f * C + E; r.Y = e * B + f * D + F;
+        r.Size = size * Math.Sqrt(Math.Abs(a * d - b * c)) * Math.Sqrt(Math.Abs(A * D - B * C));
+        r.Text = txt;
+        return r;
+    }
+
+    static void ParseText(string content, Dictionary<string, FontMap> fonts, List<PdfRun> runs)
+    {
+        List<object> toks = Tokens(content);
+        List<object> st = new List<object>();
+        double a = 1, b = 0, c = 0, d = 1, e = 0, f = 0, size = 10;
+        double A = 1, B = 0, C = 0, D = 1, E = 0, F = 0;          // 目前的座標轉換 (cm)
+        List<double[]> gs = new List<double[]>();
+        FontMap cur = null;
+        foreach (object t in toks)
+        {
+            string op = t as string;
+            if (op == null || (op.Length > 0 && op[0] == '/')) { st.Add(t); continue; }
+            switch (op)
+            {
+                case "q": gs.Add(new double[] { A, B, C, D, E, F }); break;
+                case "Q":
+                    if (gs.Count > 0) { double[] g0 = gs[gs.Count - 1]; gs.RemoveAt(gs.Count - 1); A = g0[0]; B = g0[1]; C = g0[2]; D = g0[3]; E = g0[4]; F = g0[5]; }
+                    break;
+                case "cm":
+                    if (st.Count >= 6 && st[st.Count - 6] is double)
+                    {
+                        double m0 = (double)st[st.Count - 6], m1 = (double)st[st.Count - 5], m2 = (double)st[st.Count - 4];
+                        double m3 = (double)st[st.Count - 3], m4 = (double)st[st.Count - 2], m5 = (double)st[st.Count - 1];
+                        double nA = m0 * A + m1 * C, nB = m0 * B + m1 * D, nC = m2 * A + m3 * C, nD = m2 * B + m3 * D;
+                        double nE = m4 * A + m5 * C + E, nF = m4 * B + m5 * D + F;
+                        A = nA; B = nB; C = nC; D = nD; E = nE; F = nF;
+                    }
+                    break;
+                case "BT": a = 1; b = 0; c = 0; d = 1; e = 0; f = 0; break;
+                case "Tf":
+                    if (st.Count >= 2)
+                    {
+                        string fn = st[st.Count - 2] as string; if (fn != null && fn.StartsWith("/")) fn = fn.Substring(1);
+                        FontMap fm; cur = (fn != null && fonts.TryGetValue(fn, out fm)) ? fm : null;
+                        if (st[st.Count - 1] is double) size = (double)st[st.Count - 1];
+                    }
+                    break;
+                case "Tm":
+                    if (st.Count >= 6 && st[st.Count - 6] is double)
+                    {
+                        a = (double)st[st.Count - 6]; b = (double)st[st.Count - 5]; c = (double)st[st.Count - 4];
+                        d = (double)st[st.Count - 3]; e = (double)st[st.Count - 2]; f = (double)st[st.Count - 1];
+                    }
+                    break;
+                case "Td":
+                case "TD":
+                    if (st.Count >= 2 && st[st.Count - 1] is double && st[st.Count - 2] is double)
+                    {
+                        double tx = (double)st[st.Count - 2], ty = (double)st[st.Count - 1];
+                        e += a * tx + c * ty; f += b * tx + d * ty;
+                    }
+                    break;
+                case "Tj":
+                case "'":
+                case "\"":
+                    if (st.Count >= 1)
+                    {
+                        string txt = Decode(st[st.Count - 1], cur);
+                        if (txt.Trim().Length > 0) runs.Add(MakeRun(e, f, size, a, b, c, d, A, B, C, D, E, F, txt));
+                    }
+                    break;
+                case "TJ":
+                    if (st.Count >= 1)
+                    {
+                        List<object> arr = st[st.Count - 1] as List<object>;
+                        if (arr != null)
+                        {
+                            StringBuilder sb = new StringBuilder();
+                            foreach (object o in arr)
+                            {
+                                if (o is PStr) sb.Append(Decode(o, cur));
+                                else if (o is double && (double)o < -250 && sb.Length > 0 && sb[sb.Length - 1] != ' ') sb.Append(' ');
+                            }
+                            if (sb.ToString().Trim().Length > 0) runs.Add(MakeRun(e, f, size, a, b, c, d, A, B, C, D, E, F, sb.ToString()));
+                        }
+                    }
+                    break;
+            }
+            st.Clear();
+        }
+    }
+
+    // ---------- 讀檔 ----------
+    static string Inherit(PdfFile pf, string dict, string key)
+    {
+        // 取得頁面的某個屬性 (沒有就往 /Parent 找)
+        string cur = dict;
+        for (int guard = 0; guard < 10 && cur.Length > 0; guard++)
+        {
+            int i = cur.IndexOf(key, StringComparison.Ordinal);
+            if (i >= 0) return cur;
+            Match pm = Regex.Match(cur, @"/Parent\s+(\d+)\s+\d+\s+R");
+            if (!pm.Success) break;
+            cur = pf.Dict(int.Parse(pm.Groups[1].Value));
+        }
+        return "";
+    }
+
+    static void CollectPages(PdfFile pf, int node, List<int> pages, int depth)
+    {
+        if (depth > 12) return;
+        string d = pf.Dict(node);
+        if (Regex.IsMatch(d, @"/Type\s*/Pages(?![A-Za-z])") || (d.IndexOf("/Kids", StringComparison.Ordinal) >= 0 && !Regex.IsMatch(d, @"/Type\s*/Page(?![A-Za-z])")))
+        {
+            Match km = Regex.Match(d, @"/Kids\s*\[([^\]]*)\]");
+            if (km.Success)
+                foreach (Match m in Regex.Matches(km.Groups[1].Value, @"(\d+)\s+\d+\s+R")) CollectPages(pf, int.Parse(m.Groups[1].Value), pages, depth + 1);
+        }
+        else if (Regex.IsMatch(d, @"/Type\s*/Page(?![A-Za-z])")) pages.Add(node);
+    }
+
+    static Dictionary<string, FontMap> PageFonts(PdfFile pf, string page)
+    {
+        Dictionary<string, FontMap> fonts = new Dictionary<string, FontMap>();
+        string res = Inherit(pf, page, "/Resources");
+        int ri = res.IndexOf("/Resources", StringComparison.Ordinal);
+        if (ri < 0) return fonts;
+        string after = res.Substring(ri + 10);
+        Match rm = Regex.Match(after, @"^\s*(\d+)\s+\d+\s+R");
+        string rdict = rm.Success ? pf.Dict(int.Parse(rm.Groups[1].Value)) : after;
+        string fontDict = "";
+        Match fm0 = Regex.Match(rdict, @"/Font\s*(\d+)\s+\d+\s+R");
+        if (fm0.Success) fontDict = pf.Dict(int.Parse(fm0.Groups[1].Value));
+        else
+        {
+            int fi = rdict.IndexOf("/Font", StringComparison.Ordinal);
+            if (fi >= 0)
+            {
+                int s0 = rdict.IndexOf("<<", fi, StringComparison.Ordinal), depth = 0, j = s0;
+                for (; j >= 0 && j < rdict.Length - 1; j++)
+                {
+                    if (rdict[j] == '<' && rdict[j + 1] == '<') { depth++; j++; }
+                    else if (rdict[j] == '>' && rdict[j + 1] == '>') { depth--; j++; if (depth == 0) break; }
+                }
+                if (s0 >= 0) fontDict = rdict.Substring(s0, Math.Min(j, rdict.Length - 1) - s0 + 2);
+            }
+        }
+        foreach (Match m in Regex.Matches(fontDict, @"/([^\s/<>\[\]()]+)\s+(\d+)\s+\d+\s+R"))
+        {
+            string fd = pf.Dict(int.Parse(m.Groups[2].Value));
+            Match tu = Regex.Match(fd, @"/ToUnicode\s+(\d+)\s+\d+\s+R");
+            FontMap fmap = null;
+            if (tu.Success) { try { fmap = ParseCMap(Encoding.GetEncoding(28591).GetString(pf.Stream(int.Parse(tu.Groups[1].Value)))); } catch { fmap = null; } }
+            fonts[m.Groups[1].Value] = fmap;
+        }
+        return fonts;
+    }
+
+    public static PdfDrawing Load(string path)
+    {
+        PdfFile pf = new PdfFile(System.IO.File.ReadAllBytes(path));
+        if (pf.L.IndexOf("/Encrypt", StringComparison.Ordinal) >= 0) throw new Exception("這份 PDF 有加密,無法讀取。");
+
+        // 頁面順序:由根節點 /Kids 走;走不到就用物件編號
+        List<int> pages = new List<int>();
+        foreach (int k in new List<int>(pf.Body.Keys))
+        {
+            string dct = pf.Dict(k);
+            if (Regex.IsMatch(dct, @"/Type\s*/Pages(?![A-Za-z])") && dct.IndexOf("/Parent", StringComparison.Ordinal) < 0) { CollectPages(pf, k, pages, 0); break; }
+        }
+        if (pages.Count == 0)
+        {
+            List<int> ks = new List<int>(pf.Body.Keys); ks.Sort();
+            foreach (int k in ks) if (Regex.IsMatch(pf.Dict(k), @"/Type\s*/Page(?![A-Za-z])")) pages.Add(k);
+        }
+        if (pages.Count == 0) throw new Exception("PDF 裡找不到頁面內容。");
+
+        PdfDrawing dwg = new PdfDrawing();
+        dwg.FileName = System.IO.Path.GetFileName(path);
+        int pi = 0;
+        foreach (int pn in pages)
+        {
+            string page = pf.Dict(pn);
+            Dictionary<string, FontMap> fonts = PageFonts(pf, page);
+            Match cm = Regex.Match(page, @"/Contents\s*(\[[^\]]*\]|\d+\s+\d+\s+R)");
+            if (!cm.Success) { pi++; continue; }
+            List<int> cids = new List<int>();
+            foreach (Match m in Regex.Matches(cm.Groups[1].Value, @"(\d+)\s+\d+\s+R"))
+            {
+                int cn = int.Parse(m.Groups[1].Value);
+                string cd = pf.Dict(cn);
+                if (cd.IndexOf("stream", StringComparison.Ordinal) < 0 && pf.Body.ContainsKey(cn) && pf.Body[cn].Trim().StartsWith("["))
+                    foreach (Match m2 in Regex.Matches(pf.Body[cn], @"(\d+)\s+\d+\s+R")) cids.Add(int.Parse(m2.Groups[1].Value));
+                else cids.Add(cn);
+            }
+            List<PdfRun> pr = new List<PdfRun>();
+            foreach (int cn in cids)
+            {
+                string content = Encoding.GetEncoding(28591).GetString(pf.Stream(cn));
+                ParseText(content, fonts, pr);
+            }
+            // 多頁時把後面的頁往下接,讓版面由上到下連續
+            foreach (PdfRun r in pr) { r.Y -= pi * 100000.0; dwg.Runs.Add(r); }
+            pi++;
+        }
+        if (dwg.Runs.Count == 0) throw new Exception("PDF 裡讀不到文字 (可能是掃描檔或文字已轉成線條)。");
+        Last = dwg;
+        dwg.Analyze();
+        return dwg;
+    }
+
+    // ---------- 分析:圖框資訊與 Special Gas 氣體組 ----------
+    static string NormDate(string s)
+    {
+        Match m = Regex.Match(s, @"(\d{4})/(\d{1,2})/(\d{1,2})");
+        if (!m.Success) return "";
+        return m.Groups[1].Value + "/" + int.Parse(m.Groups[2].Value).ToString("00") + "/" + int.Parse(m.Groups[3].Value).ToString("00");
+    }
+
+    void Analyze()
+    {
+        // 圖框資訊
+        foreach (PdfRun r in Runs)
+        {
+            string t = r.Text.Trim();
+            if (Odd.Length == 0 && t.IndexOf("ODD", StringComparison.OrdinalIgnoreCase) >= 0)
+            {
+                string nd = NormDate(t);
+                if (nd.Length == 0)
+                    foreach (PdfRun q in Runs)
+                        if (q != r && Math.Abs(q.Y - r.Y) <= r.Size * 0.7 && q.X > r.X) { nd = NormDate(q.Text); if (nd.Length > 0) break; }
+                Odd = nd;
+            }
+            if (Tool.Length == 0 && Regex.IsMatch(t, @"TOOL\s*ID", RegexOptions.IgnoreCase) && !Regex.IsMatch(t, "MICAP", RegexOptions.IgnoreCase))
+            {
+                PdfRun best = null;
+                foreach (PdfRun q in Runs)
+                    if (q != r && Math.Abs(q.Y - r.Y) <= r.Size * 0.7 && q.X > r.X && Regex.IsMatch(q.Text.Trim(), @"^[A-Za-z0-9][A-Za-z0-9_\-]{4,}$"))
+                        if (best == null || q.X < best.X) best = q;
+                if (best != null) Tool = best.Text.Trim();
+            }
+        }
+        // AREA/DEPT、PHASE/EQ(K)、柱位
+        Dept = RightOf("AREA/DEPT"); Eq = RightOf("PHASE/EQ(K)");
+        foreach (PdfRun r in Runs)
+            if (r.Text.Trim() == "Bay")
+            {
+                foreach (PdfRun q in Runs)
+                {
+                    if (q == r || Math.Abs(q.Y - r.Y) > 0.7 * r.Size || q.X >= r.X) continue;
+                    Match pm = Regex.Match(q.Text.Trim(), @"^(\d+(?:\.\d+)?\s*/\s*[A-Za-z])(?![A-Za-z0-9])");
+                    if (pm.Success) { Pos = Regex.Replace(pm.Groups[1].Value, @"\s+", ""); break; }
+                }
+                if (Pos.Length > 0) break;
+            }
+
+        // 區域 / 樓層:優先找「A1/L30」「A2-1/L30」這種,找不到就用標題欄「區域:P1區」
+        double lowY = double.MaxValue;
+        foreach (PdfRun r in Runs)
+        {
+            Match m = Regex.Match(r.Text.Trim(), @"^([A-Za-z]\d+(?:-\d+[A-Za-z]?)?)\s*/\s*(L\d+)$", RegexOptions.IgnoreCase);
+            if (m.Success && r.Y < lowY) { lowY = r.Y; AreaCode = m.Groups[1].Value.ToUpper(); Floor = m.Groups[2].Value.ToUpper(); }
+        }
+        if (AreaCode.Length == 0)
+        {
+            foreach (PdfRun r in Runs)
+            {
+                string t = r.Text.Trim();
+                if (t.IndexOf("\u5340\u57df", StringComparison.Ordinal) < 0) continue;      // 區域
+                Match m = Regex.Match(t, "\u5340\u57df\\s*[:\uff1a]?\\s*([A-Za-z][A-Za-z0-9\\-]*)");
+                if (m.Success) { AreaCode = m.Groups[1].Value.ToUpper(); break; }
+                PdfRun best = null;
+                foreach (PdfRun q in Runs)
+                    if (q != r && Math.Abs(q.Y - r.Y) <= r.Size * 0.7 && q.X > r.X && Regex.IsMatch(q.Text.Trim(), "^[A-Za-z][A-Za-z0-9\\-]*(\u5340)?$"))
+                        if (best == null || q.X < best.X) best = q;
+                if (best != null) { AreaCode = best.Text.Trim().TrimEnd(new char[] { '\u5340' }).ToUpper(); break; }
+            }
+        }
+        if (Floor.Length == 0)
+        {
+            lowY = double.MaxValue;
+            foreach (PdfRun r in Runs)
+            {
+                Match m = Regex.Match(r.Text.Trim(), @"^[A-Za-z0-9\-]+\s*/\s*(L\d+)$", RegexOptions.IgnoreCase);
+                if (m.Success && r.Y < lowY) { lowY = r.Y; Floor = m.Groups[1].Value.ToUpper(); }
+            }
+        }
+
+        // Special Gas 區域:標題以下,到下一個同樣大小的標題之前 (沒有標題就整份都算)
+        PdfRun head = null;
+        foreach (PdfRun r in Runs) if (Regex.IsMatch(r.Text.Trim(), @"^Special\s+Gas$", RegexOptions.IgnoreCase)) { head = r; break; }
+        double topY = head != null ? head.Y : double.MaxValue;
+        double endY = double.MinValue;
+        if (head != null)
+            foreach (PdfRun r in Runs)
+                if (r.Y < head.Y - 1 && r.Size >= head.Size * 0.95 && r.Y > endY && !Regex.IsMatch(r.Text.Trim(), @"^Special\s+Gas$", RegexOptions.IgnoreCase)
+                    && r.Text.Trim().Length <= 40 && Regex.IsMatch(r.Text.Trim(), @"^[A-Za-z ]+$")) endY = r.Y;
+
+        // 每個氣體組都從「氣體名稱 管徑」那一行開始 (例:HF 1/4")
+        Regex gasRe = new Regex("^([^\"]*?[A-Za-z][^\"]*?)\\s+(\\d+(?:/\\d+)?(?:\"|\u201d|\u2033|nch|inch))$");
+        List<PdfRun> anchors = new List<PdfRun>();
+        List<string[]> anchorInfo = new List<string[]>();
+        foreach (PdfRun r in Runs)
+        {
+            if (r.Y >= topY || r.Y <= endY) continue;
+            Match gm = gasRe.Match(r.Text.Trim());
+            string gname, gsize;
+            if (gm.Success) { gname = gm.Groups[1].Value.Trim(); gsize = gm.Groups[2].Value; }
+            else
+            {
+                // 氣體名稱與管徑分成兩段文字 (同一列,管徑在右邊)
+                string t0 = r.Text.Trim();
+                if (t0.Length == 0 || t0.Length > 40 || t0.IndexOf('"') >= 0 || !Regex.IsMatch(t0, "[A-Za-z]") || Regex.IsMatch(t0, @"^\d+(/\d+)?$")) continue;
+                PdfRun sz = null;
+                foreach (PdfRun q in Runs)
+                    if (q != r && Math.Abs(q.Y - r.Y) <= 0.3 * r.Size && q.X > r.X && q.X - r.X <= 12 * r.Size && Regex.IsMatch(q.Text.Trim(), "^\\d+(?:/\\d+)?(?:\"|\u201d|\u2033|nch|inch)$"))
+                        if (sz == null || q.X < sz.X) sz = q;
+                if (sz == null) continue;
+                gname = t0; gsize = sz.Text.Trim();
+            }
+            if (gname.Length > 40 || Regex.IsMatch(gname, @"^\d+(/\d+)?$")) continue;
+            anchors.Add(r); anchorInfo.Add(new string[] { gname, gsize.Replace("nch", "\"").Replace("inch", "\"").Replace("\u201d", "\"").Replace("\u2033", "\"") });
+        }
+        // 由上到下排序
+        for (int i = 0; i < anchors.Count; i++)
+            for (int j = i + 1; j < anchors.Count; j++)
+                if (anchors[j].Y > anchors[i].Y) { PdfRun t1 = anchors[i]; anchors[i] = anchors[j]; anchors[j] = t1; string[] t2 = anchorInfo[i]; anchorInfo[i] = anchorInfo[j]; anchorInfo[j] = t2; }
+
+        Regex pfStrict = new Regex(@"^(-?\d+(?:\.\d+)?)\s*/\s*(\d+(?:\.\d+)?)$");
+        Regex pfLoose = new Regex("(?<![\\d./])(-?\\d+(?:\\.\\d+)?)/(\\d+(?:\\.\\d+)?)(?![\\d./\"])");
+        Regex chRe = new Regex(@"\b[A-Za-z]+\d+-SG-?\d+\b", RegexOptions.IgnoreCase);
+        Regex codeRe = new Regex(@"^[A-Za-z0-9_\-\.]{6,}$");
+        for (int k = 0; k < anchors.Count; k++)
+        {
+            PdfRun ar = anchors[k];
+            double h = ar.Size, delta = 0.6 * h;
+            double nextY = k + 1 < anchors.Count ? anchors[k + 1].Y + delta : double.MinValue;
+            if (nextY < endY) nextY = endY;
+            List<PdfRun> span = new List<PdfRun>();
+            foreach (PdfRun q in Runs)
+                if (q != ar && q.Y <= ar.Y + delta && q.Y > nextY && q.Y < topY) span.Add(q);
+            span.Sort(delegate (PdfRun p, PdfRun q) { int c = q.Y.CompareTo(p.Y); return c != 0 ? c : p.X.CompareTo(q.X); });
+
+            PdfGroup g = new PdfGroup(); g.Gas = GasAlias(anchorInfo[k][0]); g.PipeSize = anchorInfo[k][1];
+
+            // 氣源點代碼:氣體名稱正下方、不含空白的一段文字
+            foreach (PdfRun q in span)
+            {
+                string t = q.Text.Trim();
+                if (q.Y > ar.Y - 0.5 * h || q.Y < ar.Y - 3.2 * h || Math.Abs(q.X - ar.X) > 9 * h) continue;
+                if (!codeRe.IsMatch(t) || !Regex.IsMatch(t, "[0-9]") || t.IndexOfAny(new char[] { '-', '_' }) < 0 || chRe.IsMatch(t)) continue;
+                g.Code = t; break;
+            }
+            // 壓力/流量:優先取跟氣體名稱同一列的,沒有就取最上面的
+            PdfRun pfRun = null; Match pfM = null;
+            foreach (int pass in new int[] { 0, 1 })
+            {
+                foreach (PdfRun q in span)
+                {
+                    if (pass == 0 && Math.Abs(q.Y - ar.Y) > 0.7 * h) continue;
+                    string t = q.Text.Trim();
+                    Match m = pfStrict.Match(t);
+                    if (!m.Success) { MatchCollection mc = pfLoose.Matches(t); if (mc.Count > 0) m = mc[mc.Count - 1]; else m = null; }
+                    if (m != null && m.Success) { pfRun = q; pfM = m; break; }
+                }
+                if (pfRun != null) break;
+            }
+            if (pfM != null) { g.Pressure = pfM.Groups[1].Value; g.Flow = pfM.Groups[2].Value; }
+            // 同一組裡其他不同的壓力/流量 (不同腔體可能不一樣)
+            List<string> alts = new List<string>();
+            foreach (PdfRun q in span)
+            {
+                string t = q.Text.Trim();
+                Match m = pfStrict.Match(t);
+                if (!m.Success) { MatchCollection mc = pfLoose.Matches(t); m = mc.Count > 0 ? mc[mc.Count - 1] : null; }
+                if (m == null || !m.Success) continue;
+                string v = m.Groups[1].Value + "/" + m.Groups[2].Value;
+                if (v != g.PF && !alts.Contains(v)) alts.Add(v);
+            }
+            g.PFAlt = string.Join(", ", alts.ToArray());
+            // 樓層 (3F / 4F):同一列優先
+            foreach (PdfRun q in span)
+            {
+                Match fl = Regex.Match(q.Text.Trim(), @"^(\d+F)$");
+                if (fl.Success) { g.Floor = fl.Groups[1].Value; if (Math.Abs(q.Y - ar.Y) <= h) break; }
+            }
+            // 腔體:找第一個「XX01-SG-02」之類的編號,下一行文字是腔體名稱
+            List<string> chNames = new List<string>();
+            foreach (PdfRun cid in span)
+            {
+                Match ci = chRe.Match(cid.Text.Trim());
+                if (!ci.Success) continue;
+                if (g.ChamberId.Length == 0) g.ChamberId = ci.Value;
+                PdfRun nm = null;
+                foreach (PdfRun q in span)
+                    if (q.Y < cid.Y - 0.3 * q.Size && q.Y > cid.Y - 4 * cid.Size && Math.Abs(q.X - cid.X) <= 3 * cid.Size && !chRe.IsMatch(q.Text.Trim()))
+                        if (nm == null || q.Y > nm.Y) nm = q;
+                if (nm == null) continue;
+                string cn = Regex.Replace(nm.Text, @"\s+", " ").Trim();
+                if (cn.Length > 0 && !Regex.IsMatch(cn, @"^\d+F$") && !chNames.Contains(cn)) chNames.Add(cn);
+            }
+            g.Chamber = MergeChambers(chNames);
+            Groups.Add(g);
+        }
+        if (Groups.Count == 0) throw new Exception("沒有讀到任何氣體 (需要有『氣體名稱 管徑』例如 HF 1/4\" 這一行)。");
+    }
+
+    // 圖面上的氣體名稱 → Book 裡的名稱
+    public static string GasAlias(string g)
+    {
+        string k = g.Trim();
+        if (string.Equals(k, "PH2", StringComparison.OrdinalIgnoreCase)) return "AH2";
+        return k;
+    }
+
+    // 開Tee有多個腔體:CH-A、CH-B、CH-C → CH-A,B,C
+    static string MergeChambers(List<string> names)
+    {
+        if (names.Count == 0) return "";
+        if (names.Count == 1) return names[0];
+        string prefix = null; List<string> tails = new List<string>();
+        foreach (string n in names)
+        {
+            int i = Math.Max(n.LastIndexOf('-'), n.LastIndexOf(' '));
+            if (i < 0 || i >= n.Length - 1) { prefix = null; tails = null; break; }
+            string pf = n.Substring(0, i + 1);
+            if (prefix == null) prefix = pf; else if (prefix != pf) { prefix = null; tails = null; break; }
+            tails.Add(n.Substring(i + 1));
+        }
+        if (prefix != null && tails != null) return prefix + string.Join(",", tails.ToArray());
+        // 只有中間一段不同:CH-A-H、CH-B-H → CH-A,B-H
+        string[][] parts = new string[names.Count][];
+        for (int i = 0; i < names.Count; i++) { parts[i] = names[i].Split(new char[] { '-' }); if (parts[i].Length != parts[0].Length) parts = null; if (parts == null) break; }
+        if (parts != null)
+        {
+            int diff = -1; bool ok = true;
+            for (int c = 0; c < parts[0].Length && ok; c++)
+                for (int i = 1; i < parts.Length; i++)
+                    if (parts[i][c] != parts[0][c]) { if (diff < 0 || diff == c) diff = c; else ok = false; }
+            if (ok && diff >= 0)
+            {
+                List<string> vs = new List<string>();
+                for (int i = 0; i < parts.Length; i++) vs.Add(parts[i][diff]);
+                string[] outp = (string[])parts[0].Clone(); outp[diff] = string.Join(",", vs.ToArray());
+                return string.Join("-", outp);
+            }
+        }
+        return string.Join(",", names.ToArray());
+    }
+
+    // 標籤右邊同一列的第一段文字 (跳過冒號)
+    string RightOf(string label)
+    {
+        foreach (PdfRun r in Runs)
+        {
+            if (r.Text.IndexOf(label, StringComparison.OrdinalIgnoreCase) < 0) continue;
+            PdfRun best = null;
+            foreach (PdfRun q in Runs)
+            {
+                if (q == r || Math.Abs(q.Y - r.Y) > 0.7 * r.Size || q.X <= r.X || q.X - r.X > 40 * r.Size) continue;
+                string t = q.Text.Trim();
+                if (t.Length < 2 || !Regex.IsMatch(t, "[A-Za-z0-9]")) continue;
+                if (best == null || q.X < best.X) best = q;
+            }
+            if (best != null) return Regex.Replace(best.Text.Trim(), @"\s+", " ");
+        }
+        return "";
+    }
+
+    public List<string> GasNames()
+    {
+        List<string> l = new List<string>();
+        foreach (PdfGroup g in Groups) { bool dup = false; foreach (string x in l) if (string.Equals(x, g.Gas, StringComparison.OrdinalIgnoreCase)) dup = true; if (!dup) l.Add(g.Gas); }
+        return l;
+    }
+}
+
+// ===== 介面風格 (暖色立體卡片 + 青綠色主色) =====
+static class Ui
+{
+    public static readonly Color Bg = Color.FromArgb(0xEC, 0xE6, 0xDC), Card = Color.FromArgb(0xF4, 0xEF, 0xE7), Inset = Color.FromArgb(0xE4, 0xDD, 0xD1);
+    public static readonly Color ShD = Color.FromArgb(0xD2, 0xC9, 0xBB), ShL = Color.FromArgb(0xFB, 0xF8, 0xF3);
+    public static readonly Color Teal = Color.FromArgb(0x0E, 0x4E, 0x54), TealH = Color.FromArgb(0x16, 0x65, 0x6C), TealL = Color.FromArgb(0xD6, 0xE4, 0xE2);
+    public static readonly Color Txt = Color.FromArgb(0x2C, 0x29, 0x25), Muted = Color.FromArgb(0x8A, 0x83, 0x79), Err = Color.FromArgb(0xB5, 0x40, 0x3A);
+    public static readonly Color Line = Color.FromArgb(0xCF, 0xC6, 0xB8);
+
+    public static System.Drawing.Drawing2D.GraphicsPath Round(Rectangle r, int rad)
+    {
+        System.Drawing.Drawing2D.GraphicsPath p = new System.Drawing.Drawing2D.GraphicsPath();
+        int d = rad * 2;
+        if (d > r.Height) d = r.Height;
+        if (d > r.Width) d = r.Width;
+        p.AddArc(r.X, r.Y, d, d, 180, 90);
+        p.AddArc(r.Right - d, r.Y, d, d, 270, 90);
+        p.AddArc(r.Right - d, r.Bottom - d, d, d, 0, 90);
+        p.AddArc(r.X, r.Bottom - d, d, d, 90, 90);
+        p.CloseFigure();
+        return p;
+    }
+
+    public static Color ParentBg(Control c) { return c.Parent != null ? c.Parent.BackColor : Bg; }
+
+    // 螢幕縮放倍率 (系統縮放 125% → 1.25);自繪控制項的尺寸都用 P() 換算
+    public static float S = 1f;
+    public static int P(int v) { return (int)Math.Round(v * S); }
+}
+
+// 圓角按鈕:主要動作用青綠色,其餘為淺色
+class RoundButton : Button
+{
+    static readonly string[] PrimaryTexts = new string[] { "3. 先篩選一次", "篩選並找最近點", "寫入", "執行移動", "執行篩選", "寫入表單", "預排 → 供氣中" };
+    bool hover, down;
+    public bool Primary;
+
+    public RoundButton()
+    {
+        FlatStyle = FlatStyle.Flat;
+        FlatAppearance.BorderSize = 0;
+        SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
+        Cursor = Cursors.Hand;
+    }
+
+    bool IsPrimary()
+    {
+        if (Primary) return true;
+        foreach (string t in PrimaryTexts) if (Text == t) return true;
+        return false;
+    }
+
+    protected override void OnMouseEnter(EventArgs e) { hover = true; Invalidate(); base.OnMouseEnter(e); }
+    protected override void OnMouseLeave(EventArgs e) { hover = false; down = false; Invalidate(); base.OnMouseLeave(e); }
+    protected override void OnMouseDown(MouseEventArgs e) { down = true; Invalidate(); base.OnMouseDown(e); }
+    protected override void OnMouseUp(MouseEventArgs e) { down = false; Invalidate(); base.OnMouseUp(e); }
+    protected override void OnEnabledChanged(EventArgs e) { Invalidate(); base.OnEnabledChanged(e); }
+
+    protected override void OnPaint(PaintEventArgs e)
+    {
+        Graphics g = e.Graphics;
+        g.Clear(Ui.ParentBg(this));
+        g.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
+        Rectangle r = new Rectangle(1, 1, Width - 3, Height - 3);
+        bool pri = IsPrimary();
+        Color fill, border, fore;
+        if (!Enabled) { fill = Color.FromArgb(0xD5, 0xCE, 0xC3); border = fill; fore = Color.FromArgb(0xA3, 0x9C, 0x91); }
+        else if (pri) { fill = down ? Ui.Teal : (hover ? Ui.TealH : Ui.Teal); border = fill; fore = Color.White; }
+        else { fill = down ? Ui.Inset : (hover ? Color.White : Ui.Card); border = Ui.Line; fore = Ui.Txt; }
+        using (System.Drawing.Drawing2D.GraphicsPath p = Ui.Round(r, 8))
+        {
+            using (SolidBrush b = new SolidBrush(fill)) g.FillPath(b, p);
+            using (Pen pen = new Pen(border)) g.DrawPath(pen, p);
+        }
+        Font f = new Font(Font.FontFamily, Font.Size, pri ? FontStyle.Bold : FontStyle.Regular);
+        TextRenderer.DrawText(g, Text, f, new Rectangle(0, 0, Width, Height), fore,
+            TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis | TextFormatFlags.SingleLine);
+        f.Dispose();
+    }
+}
+
+// 狀態橫幅:顏色依 ForeColor 判斷 (紅 = 錯誤、綠 = 完成、其他 = 提示)
+class StatusBanner : Label
+{
+    public StatusBanner()
+    {
+        SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
+    }
+    protected override void OnTextChanged(EventArgs e) { Invalidate(); base.OnTextChanged(e); }
+    protected override void OnForeColorChanged(EventArgs e) { Invalidate(); base.OnForeColorChanged(e); }
+
+    protected override void OnPaint(PaintEventArgs e)
+    {
+        Graphics g = e.Graphics;
+        g.Clear(Ui.ParentBg(this));
+        g.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
+        Color c = ForeColor;
+        string icon = "i"; Color fill = Ui.TealL, accent = Ui.Teal, text = Ui.Txt;
+        if (c.R > 160 && c.G < 100) { fill = Color.FromArgb(0xF7, 0xE4, 0xE1); accent = Ui.Err; icon = "!"; text = Color.FromArgb(0x7A, 0x2A, 0x26); }
+        else if (c.G > 100 && c.R < 60) { icon = "\u2713"; }
+        Rectangle r = new Rectangle(0, 0, Width - 1, Height - 1);
+        using (System.Drawing.Drawing2D.GraphicsPath p = Ui.Round(r, 10))
+        {
+            using (SolidBrush b = new SolidBrush(fill)) g.FillPath(b, p);
+            using (Pen bp = new Pen(Color.FromArgb(0xC4, 0xD6, 0xD3))) { if (accent == Ui.Err) bp.Color = Color.FromArgb(0xE8, 0xC2, 0xBE); g.DrawPath(bp, p); }
+        }
+        Rectangle ic = new Rectangle(Ui.P(10), Ui.P(10), Ui.P(20), Ui.P(20));
+        using (SolidBrush wb = new SolidBrush(accent)) g.FillEllipse(wb, ic);
+        using (Font f = new Font("Microsoft JhengHei UI", 9f, FontStyle.Bold))
+            TextRenderer.DrawText(g, icon, f, ic, Color.White, TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPadding);
+        using (Font tf = new Font("Microsoft JhengHei UI", 9f))
+            TextRenderer.DrawText(g, Text, tf, new Rectangle(Ui.P(38), Ui.P(6), Width - Ui.P(48), Height - Ui.P(10)), text,
+                TextFormatFlags.WordBreak | TextFormatFlags.Left | TextFormatFlags.Top | TextFormatFlags.EndEllipsis);
+    }
+}
+
+// 圓角下拉選單:在原生下拉選單畫完後,疊上圓角外框與箭頭
+class RoundCombo : ComboBox
+{
+    public RoundCombo()
+    {
+        FlatStyle = FlatStyle.Standard;
+        GotFocus += delegate { Invalidate(); };
+        LostFocus += delegate { Invalidate(); };
+    }
+    protected override void WndProc(ref Message m)
+    {
+        base.WndProc(ref m);
+        if (m.Msg == 0x000F || m.Msg == 0x0014) { try { Overlay(); } catch (Exception) { } }
+    }
+    void Overlay()
+    {
+        if (Width < 30 || Height < 14) return;
+        Color back = Enabled ? Color.White : Ui.Inset;
+        using (Graphics g = Graphics.FromHwnd(Handle))
+        {
+            g.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
+            Rectangle r = new Rectangle(0, 0, Width - 1, Height - 1);
+            int bw = SystemInformation.VerticalScrollBarWidth;
+            // 右邊按鈕區改成同底色 + 箭頭
+            using (SolidBrush bb = new SolidBrush(back)) g.FillRectangle(bb, Width - bw - 2, 2, bw, Height - 4);
+            // 內側 2px 原生邊框蓋成底色
+            using (Pen ip = new Pen(back, 2)) g.DrawRectangle(ip, 1, 1, Width - 3, Height - 3);
+            // 圓角外的四個角塗回背景色
+            using (System.Drawing.Drawing2D.GraphicsPath p = Ui.Round(r, 5))
+            {
+                Region outside = new Region(new Rectangle(0, 0, Width, Height));
+                outside.Exclude(p);
+                using (SolidBrush pb = new SolidBrush(Ui.ParentBg(this))) g.FillRegion(pb, outside);
+                outside.Dispose();
+                using (Pen pen = new Pen(Focused ? Ui.Teal : Ui.Line)) g.DrawPath(pen, p);
+            }
+            int cx = Width - bw / 2 - 3, cy = Height / 2;
+            using (Pen ap = new Pen(Enabled ? Ui.Muted : Ui.Line, 1.6f))
+            {
+                ap.StartCap = System.Drawing.Drawing2D.LineCap.Round; ap.EndCap = System.Drawing.Drawing2D.LineCap.Round;
+                g.DrawLines(ap, new Point[] { new Point(cx - 4, cy - 2), new Point(cx, cy + 2), new Point(cx + 4, cy - 2) });
+            }
+        }
+    }
+}
+
+// 圓角外框:把文字框 / 清單包起來,畫成圓角淺色框
+class RoundBox : Control
+{
+    public Control Inner;
+    public static int BoxH = 28;
+    bool focus;
+    public void Relayout(int h)
+    {
+        TextBox tb = Inner as TextBox;
+        if (tb == null || tb.Multiline) return;
+        Height = h;
+        Inner.Location = new Point(Ui.P(9), Math.Max(0, (Height - Inner.Height) / 2));
+        Invalidate();
+    }
+    Color origBack;
+    public static Control Box(Control inner)
+    {
+        RoundBox rb = new RoundBox(inner);
+        return rb;
+    }
+    public static void WrapChildren(Control parent)
+    {
+        List<Control> list = new List<Control>();
+        foreach (Control c in parent.Controls)
+            if (c is TextBox || c is ListView || c is ListBox) list.Add(c);
+        foreach (Control c in list)
+        {
+            parent.Controls.Remove(c);
+            parent.Controls.Add(new RoundBox(c));
+        }
+    }
+    RoundBox(Control inner)
+    {
+        SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
+        TabStop = false;
+        Inner = inner;
+        origBack = inner.BackColor;
+        Bounds = inner.Bounds;
+        TextBox tb = inner as TextBox;
+        if (tb != null && !tb.Multiline) Height = BoxH;
+        ListView lv = inner as ListView;
+        ListBox lb = inner as ListBox;
+        if (tb != null) tb.BorderStyle = BorderStyle.None;
+        if (lv != null) { lv.BorderStyle = BorderStyle.None; lv.GridLines = false; lv.HeaderStyle = ColumnHeaderStyle.Nonclickable; }
+        if (lb != null) lb.BorderStyle = BorderStyle.None;
+        Controls.Add(inner);
+        if (tb != null && !tb.Multiline)
+        {
+            inner.Width = Width - 18;
+            inner.Location = new Point(9, Math.Max(0, (Height - inner.Height) / 2));
+            inner.Anchor = AnchorStyles.Left | AnchorStyles.Right | AnchorStyles.Top;
+        }
+        else
+        {
+            inner.Location = new Point(6, 5);
+            inner.Size = new Size(Width - 12, Height - 10);
+            inner.Anchor = AnchorStyles.Left | AnchorStyles.Right | AnchorStyles.Top | AnchorStyles.Bottom;
+        }
+        inner.GotFocus += delegate { focus = true; Invalidate(); };
+        inner.LostFocus += delegate { focus = false; Invalidate(); };
+        inner.BackColorChanged += delegate { Invalidate(); };
+        inner.EnabledChanged += delegate { inner.BackColor = inner.Enabled ? origBack : Ui.Inset; Invalidate(); };
+    }
+    protected override void OnPaint(PaintEventArgs e)
+    {
+        Graphics g = e.Graphics;
+        g.Clear(Ui.ParentBg(this));
+        g.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
+        Rectangle r = new Rectangle(0, 0, Width - 1, Height - 1);
+        using (System.Drawing.Drawing2D.GraphicsPath p = Ui.Round(r, Inner is TextBox && !((TextBox)Inner).Multiline ? 5 : 6))
+        {
+            using (SolidBrush b = new SolidBrush(Inner.BackColor)) g.FillPath(b, p);
+            using (Pen pen = new Pen(focus ? Ui.Teal : Ui.Line)) g.DrawPath(pen, p);
+        }
+    }
+}
+
+// 分頁控制項:把標籤列右邊多出來的空白塗成底色
+class TabControlEx : TabControl
+{
+    protected override void WndProc(ref Message m)
+    {
+        base.WndProc(ref m);
+        if (m.Msg == 0x000F && TabCount > 0)
+        {
+            try
+            {
+                Rectangle last = GetTabRect(TabCount - 1);
+                using (Graphics g = Graphics.FromHwnd(Handle))
+                using (SolidBrush b = new SolidBrush(Ui.Bg))
+                {
+                    g.FillRectangle(b, last.Right, 0, Width - last.Right, last.Bottom + 1);
+                    Rectangle dr = DisplayRectangle;   // 去掉分頁外框的立體陰影線
+                    g.FillRectangle(b, 0, last.Bottom, Width, dr.Top - last.Bottom);
+                    g.FillRectangle(b, 0, dr.Top, dr.Left, Height - dr.Top);
+                    g.FillRectangle(b, dr.Right, dr.Top, Width - dr.Right, Height - dr.Top);
+                    g.FillRectangle(b, 0, dr.Bottom, Width, Height - dr.Bottom);
+                }
+            }
+            catch (Exception) { }
+        }
+    }
+}
+
+// 拖放卡片:拖 PDF 進視窗,或點一下選擇檔案
+class DropCard : Control
+{
+    public string Title = "拖曳單線圖 PDF 到這裡,或點擊選擇", Hint = "PDF 單線圖 (讀取 Special Gas 區域)", FileName = "", Badge = "PDF", DoneHint = "已匯入,可再拖入或點擊更換檔案";
+    bool hover;
+    public DropCard()
+    {
+        SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw | ControlStyles.Selectable, true);
+        Cursor = Cursors.Hand;
+    }
+    protected override void OnMouseEnter(EventArgs e) { hover = true; Invalidate(); base.OnMouseEnter(e); }
+    protected override void OnMouseLeave(EventArgs e) { hover = false; Invalidate(); base.OnMouseLeave(e); }
+
+    protected override void OnPaint(PaintEventArgs e)
+    {
+        Graphics g = e.Graphics;
+        g.Clear(Ui.ParentBg(this));
+        g.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
+        Rectangle card = new Rectangle(1, 1, Width - 3, Height - 3);
+        Rectangle inner = new Rectangle(card.X + 2, card.Y + 2, card.Width - 4, card.Height - 4);
+        int bsz = Ui.P(34);
+        using (System.Drawing.Drawing2D.GraphicsPath ip = Ui.Round(inner, 10))
+        {
+            using (SolidBrush ib = new SolidBrush(hover ? Ui.TealL : Ui.Card)) g.FillPath(ib, ip);
+            using (Pen dp = new Pen(hover ? Ui.Teal : Color.FromArgb(0xBD, 0xB3, 0xA4)))
+            { dp.DashStyle = System.Drawing.Drawing2D.DashStyle.Dash; g.DrawPath(dp, ip); }
+        }
+        Rectangle badge = new Rectangle(inner.X + Ui.P(12), inner.Y + (inner.Height - bsz) / 2, bsz, bsz);
+        using (System.Drawing.Drawing2D.GraphicsPath bp = Ui.Round(badge, 8))
+        using (SolidBrush bb = new SolidBrush(FileName.Length > 0 ? Ui.Teal : Color.FromArgb(0xD9, 0xD1, 0xC4))) g.FillPath(bb, bp);
+        using (Font bf = new Font("Microsoft JhengHei UI", 8.5f, FontStyle.Bold))
+            TextRenderer.DrawText(g, Badge, bf, badge, FileName.Length > 0 ? Color.White : Ui.Txt, TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPadding);
+        string t1 = FileName.Length > 0 ? "✔ " + FileName : Title;
+        string t2 = FileName.Length > 0 ? DoneHint : Hint;
+        using (Font f1 = new Font("Microsoft JhengHei UI", 10f, FontStyle.Bold))
+            TextRenderer.DrawText(g, t1, f1, new Rectangle(badge.Right + Ui.P(10), inner.Y + Ui.P(8), inner.Right - badge.Right - Ui.P(16), Ui.P(22)), Ui.Txt,
+                TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis | TextFormatFlags.SingleLine);
+        using (Font f2 = new Font("Microsoft JhengHei UI", 8.5f))
+            TextRenderer.DrawText(g, t2, f2, new Rectangle(badge.Right + Ui.P(10), inner.Y + Ui.P(32), inner.Right - badge.Right - Ui.P(16), Ui.P(20)), Ui.Muted,
+                TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis | TextFormatFlags.SingleLine);
+    }
+}
+
+// 步驟列:單線圖 → 篩選 → 自動填寫
+class StepBar : Control
+{
+    public static readonly string[] Steps = new string[] { "單線圖", "篩選", "自動填寫", "表單填入" };
+    public int Current = -1;
+    public bool[] Done = new bool[4];
+    public event Action<int> StepClicked;
+
+    public StepBar()
+    {
+        SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
+        Cursor = Cursors.Hand;
+    }
+
+    int StepWidth() { return Ui.P(100); }
+
+    protected override void OnMouseClick(MouseEventArgs e)
+    {
+        int i = e.X / StepWidth();
+        if (i >= 0 && i < Steps.Length && StepClicked != null) StepClicked(i);
+        base.OnMouseClick(e);
+    }
+
+    protected override void OnPaint(PaintEventArgs e)
+    {
+        Graphics g = e.Graphics;
+        g.Clear(Ui.ParentBg(this));
+        g.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
+        int w = StepWidth(), cy = Height / 2;
+        for (int i = 0; i < Steps.Length; i++)
+        {
+            int x = i * w + Ui.P(4);
+            bool cur = i == Current, done = Done[i];
+            if (i > 0)
+                using (Pen lp = new Pen(done || Done[i - 1] ? Ui.Teal : Ui.Line, 2)) g.DrawLine(lp, x - Ui.P(12), cy, x + Ui.P(2), cy);
+            Rectangle c = new Rectangle(x + Ui.P(4), cy - Ui.P(11), Ui.P(22), Ui.P(22));
+            if (done || cur)
+            {
+                using (SolidBrush b = new SolidBrush(done ? Ui.Teal : Color.White)) g.FillEllipse(b, c);
+                using (Pen p = new Pen(Ui.Teal, 2)) g.DrawEllipse(p, c);
+            }
+            else
+            {
+                using (SolidBrush b = new SolidBrush(Ui.Card)) g.FillEllipse(b, c);
+                using (Pen p = new Pen(Ui.Line, 2)) g.DrawEllipse(p, c);
+            }
+            using (Font f = new Font("Microsoft JhengHei UI", 9f, FontStyle.Bold))
+                TextRenderer.DrawText(g, done ? "✓" : (i + 1).ToString(), f, c, done ? Color.White : (cur ? Ui.Teal : Ui.Muted),
+                    TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPadding);
+            using (Font f = new Font("Microsoft JhengHei UI", 9.5f, cur ? FontStyle.Bold : FontStyle.Regular))
+                TextRenderer.DrawText(g, Steps[i], f, new Rectangle(c.Right + Ui.P(4), 0, w - Ui.P(34), Height), cur ? Ui.Txt : Ui.Muted,
+                    TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPadding);
+        }
+    }
+}
+
+// ===== 客戶表單 xlsx 讀取 (SG 分頁) =====
+class FormRow
+{
+    public int Row;
+    public string Gas = "", Tpoc = "", TpocShort = "", Component = "", Unit = "", Size = "", TakeOff = "";
+    public string Pressure = "", Flow = "";          // 已換算成 kg/cm2、LPM 的文字
+    public double P = double.NaN, F = double.NaN;
+}
+
+class SgForm
+{
+    public string FileName = "", Tool = "", Path = "";
+    public int TakeCol;
+    public List<FormRow> Rows = new List<FormRow>();
+
+    public static string N(string s)
+    {
+        StringBuilder sb = new StringBuilder();
+        foreach (char ch in (s ?? "")) if (char.IsLetterOrDigit(ch)) sb.Append(char.ToLowerInvariant(ch));
+        return sb.ToString();
+    }
+
+    // 檔案被 Excel 開著時也能讀
+    public static byte[] ReadAllShared(string path)
+    {
+        using (System.IO.FileStream fs = new System.IO.FileStream(path, System.IO.FileMode.Open, System.IO.FileAccess.Read, System.IO.FileShare.ReadWrite | System.IO.FileShare.Delete))
+        using (System.IO.MemoryStream ms = new System.IO.MemoryStream())
+        {
+            byte[] buf = new byte[65536]; int r;
+            while ((r = fs.Read(buf, 0, buf.Length)) > 0) ms.Write(buf, 0, r);
+            return ms.ToArray();
+        }
+    }
+
+    // 簡易 zip 讀取 (xlsx 就是 zip)
+    public static Dictionary<string, byte[]> ReadZip(string path)
+    {
+        byte[] b = ReadAllShared(path);
+        int eocd = -1;
+        for (int i = b.Length - 22; i >= Math.Max(0, b.Length - 65600); i--)
+            if (b[i] == 0x50 && b[i + 1] == 0x4B && b[i + 2] == 5 && b[i + 3] == 6) { eocd = i; break; }
+        if (eocd < 0) throw new Exception("不是有效的 xlsx 檔。");
+        int count = BitConverter.ToUInt16(b, eocd + 10);
+        int pos = (int)BitConverter.ToUInt32(b, eocd + 16);
+        Dictionary<string, byte[]> d = new Dictionary<string, byte[]>(StringComparer.OrdinalIgnoreCase);
+        for (int k = 0; k < count; k++)
+        {
+            if (BitConverter.ToUInt32(b, pos) != 0x02014B50) break;
+            int method = BitConverter.ToUInt16(b, pos + 10);
+            int csz = (int)BitConverter.ToUInt32(b, pos + 20);
+            int nl = BitConverter.ToUInt16(b, pos + 28), el = BitConverter.ToUInt16(b, pos + 30), cl = BitConverter.ToUInt16(b, pos + 32);
+            int lo = (int)BitConverter.ToUInt32(b, pos + 42);
+            string name = Encoding.UTF8.GetString(b, pos + 46, nl);
+            pos += 46 + nl + el + cl;
+            if (!(name.StartsWith("xl/worksheets/") || name == "xl/workbook.xml" || name == "xl/_rels/workbook.xml.rels" || name == "xl/sharedStrings.xml")) continue;
+            int ds = lo + 30 + BitConverter.ToUInt16(b, lo + 26) + BitConverter.ToUInt16(b, lo + 28);
+            byte[] data;
+            if (method == 0) { data = new byte[csz]; Array.Copy(b, ds, data, 0, csz); }
+            else if (method == 8)
+            {
+                using (System.IO.MemoryStream ms = new System.IO.MemoryStream(b, ds, csz))
+                using (System.IO.Compression.DeflateStream df = new System.IO.Compression.DeflateStream(ms, System.IO.Compression.CompressionMode.Decompress))
+                using (System.IO.MemoryStream o = new System.IO.MemoryStream())
+                {
+                    byte[] buf = new byte[65536]; int r;
+                    while ((r = df.Read(buf, 0, buf.Length)) > 0) o.Write(buf, 0, r);
+                    data = o.ToArray();
+                }
+            }
+            else continue;
+            d[name] = data;
+        }
+        return d;
+    }
+
+    public static System.Xml.XmlDocument Xml(byte[] data)
+    {
+        System.Xml.XmlDocument x = new System.Xml.XmlDocument();
+        using (System.IO.MemoryStream ms = new System.IO.MemoryStream(data)) x.Load(ms);
+        return x;
+    }
+
+    public static int ColNum(string s)
+    {
+        int n = 0;
+        foreach (char ch in s) { if (ch < 'A' || ch > 'Z') break; n = n * 26 + (ch - 'A' + 1); }
+        return n;
+    }
+
+    // 讀整張工作表成 {row*100000+col → 文字}
+    static Dictionary<long, string> ReadSheet(Dictionary<string, byte[]> z, List<string> ss, string sheetName)
+    {
+        System.Xml.XmlDocument wb = Xml(z["xl/workbook.xml"]);
+        string rid = null;
+        foreach (System.Xml.XmlNode n in wb.GetElementsByTagName("sheet"))
+            if (N(((System.Xml.XmlElement)n).GetAttribute("name")) == N(sheetName))
+                foreach (System.Xml.XmlAttribute a in n.Attributes) if (a.LocalName == "id") rid = a.Value;
+        if (rid == null) return null;
+        string target = null;
+        System.Xml.XmlDocument rels = Xml(z["xl/_rels/workbook.xml.rels"]);
+        foreach (System.Xml.XmlNode n in rels.GetElementsByTagName("Relationship"))
+            if (((System.Xml.XmlElement)n).GetAttribute("Id") == rid) target = ((System.Xml.XmlElement)n).GetAttribute("Target");
+        if (target == null) return null;
+        target = target.TrimStart(new char[] { '/' });
+        if (!target.StartsWith("xl/")) target = "xl/" + target;
+        if (!z.ContainsKey(target)) return null;
+        Dictionary<long, string> cells = new Dictionary<long, string>();
+        System.Xml.XmlDocument sh = Xml(z[target]);
+        foreach (System.Xml.XmlNode c in sh.GetElementsByTagName("c"))
+        {
+            string r = ((System.Xml.XmlElement)c).GetAttribute("r");
+            if (r.Length == 0) continue;
+            int i = 0; while (i < r.Length && char.IsLetter(r[i])) i++;
+            int col = ColNum(r.Substring(0, i)), row;
+            if (!int.TryParse(r.Substring(i), out row)) continue;
+            string t = ((System.Xml.XmlElement)c).GetAttribute("t"), v = null;
+            foreach (System.Xml.XmlNode ch in c.ChildNodes)
+            {
+                if (ch.LocalName == "v") v = ch.InnerText;
+                else if (ch.LocalName == "is") v = ch.InnerText;
+            }
+            if (v == null) continue;
+            if (t == "s") { int si; v = int.TryParse(v, out si) && si >= 0 && si < ss.Count ? ss[si] : ""; }
+            v = v.Trim();
+            if (v.Length > 0) cells[row * 100000L + col] = v;
+        }
+        return cells;
+    }
+
+    static string Get(Dictionary<long, string> d, int row, int col)
+    { string v; return d.TryGetValue(row * 100000L + col, out v) ? v : ""; }
+
+    static double Num(string s)
+    { double v; return double.TryParse(s, NumberStyles.Float, CultureInfo.InvariantCulture, out v) ? v : double.NaN; }
+
+    public static double PressureKg(double v, string unit)
+    {
+        string u = N(unit);
+        if (u.Contains("mpa")) return v * 10.1972;
+        if (u.Contains("kpa")) return v * 0.0101972;
+        if (u.Contains("bar")) return v * 1.01972;
+        if (u.Contains("psi")) return v * 0.070307;
+        return v;
+    }
+
+    public static double FlowLpm(double v, string unit)
+    {
+        string u = N(unit);
+        if (u.Contains("sccm") || u.Contains("ccm")) return v / 1000.0;
+        if (u.Contains("cmh") || u.Contains("m3h")) return v * 1000.0 / 60.0;
+        return v;
+    }
+
+    public static string Fmt(double v) { return double.IsNaN(v) ? "" : Math.Round(v, 2).ToString("0.##", CultureInfo.InvariantCulture); }
+
+
+    // ---------- 寫回 xlsx (改 zip 裡的工作表 XML,其餘原封不動) ----------
+    class RawEntry { public string Name; public int Flags, Method, Time, Date; public uint Crc; public byte[] Data; public int USize; }
+
+    static List<RawEntry> ReadRaw(byte[] b)
+    {
+        int eocd = -1;
+        for (int i = b.Length - 22; i >= Math.Max(0, b.Length - 65600); i--)
+            if (b[i] == 0x50 && b[i + 1] == 0x4B && b[i + 2] == 5 && b[i + 3] == 6) { eocd = i; break; }
+        if (eocd < 0) throw new Exception("不是有效的 xlsx 檔。");
+        int count = BitConverter.ToUInt16(b, eocd + 10);
+        int pos = (int)BitConverter.ToUInt32(b, eocd + 16);
+        List<RawEntry> list = new List<RawEntry>();
+        for (int k = 0; k < count; k++)
+        {
+            if (BitConverter.ToUInt32(b, pos) != 0x02014B50) break;
+            RawEntry e = new RawEntry();
+            e.Flags = BitConverter.ToUInt16(b, pos + 8); e.Method = BitConverter.ToUInt16(b, pos + 10);
+            e.Time = BitConverter.ToUInt16(b, pos + 12); e.Date = BitConverter.ToUInt16(b, pos + 14);
+            e.Crc = BitConverter.ToUInt32(b, pos + 16);
+            int csz = (int)BitConverter.ToUInt32(b, pos + 20); e.USize = (int)BitConverter.ToUInt32(b, pos + 24);
+            int nl = BitConverter.ToUInt16(b, pos + 28), el = BitConverter.ToUInt16(b, pos + 30), cl = BitConverter.ToUInt16(b, pos + 32);
+            int lo = (int)BitConverter.ToUInt32(b, pos + 42);
+            e.Name = Encoding.UTF8.GetString(b, pos + 46, nl);
+            pos += 46 + nl + el + cl;
+            int ds = lo + 30 + BitConverter.ToUInt16(b, lo + 26) + BitConverter.ToUInt16(b, lo + 28);
+            e.Data = new byte[csz];
+            Array.Copy(b, ds, e.Data, 0, csz);
+            list.Add(e);
+        }
+        return list;
+    }
+
+    static byte[] Inflate(RawEntry e)
+    {
+        if (e.Method == 0) return e.Data;
+        using (System.IO.MemoryStream ms = new System.IO.MemoryStream(e.Data))
+        using (System.IO.Compression.DeflateStream df = new System.IO.Compression.DeflateStream(ms, System.IO.Compression.CompressionMode.Decompress))
+        using (System.IO.MemoryStream o = new System.IO.MemoryStream())
+        {
+            byte[] buf = new byte[65536]; int r;
+            while ((r = df.Read(buf, 0, buf.Length)) > 0) o.Write(buf, 0, r);
+            return o.ToArray();
+        }
+    }
+
+    static uint[] crcTable;
+    static uint Crc32(byte[] d)
+    {
+        if (crcTable == null)
+        {
+            crcTable = new uint[256];
+            for (uint i = 0; i < 256; i++)
+            {
+                uint c = i;
+                for (int k = 0; k < 8; k++) c = (c & 1) != 0 ? 0xEDB88320u ^ (c >> 1) : c >> 1;
+                crcTable[i] = c;
+            }
+        }
+        uint crc = 0xFFFFFFFFu;
+        foreach (byte x in d) crc = crcTable[(crc ^ x) & 0xFF] ^ (crc >> 8);
+        return crc ^ 0xFFFFFFFFu;
+    }
+
+    static string ColName(int n)
+    {
+        string s = "";
+        while (n > 0) { int m = (n - 1) % 26; s = (char)('A' + m) + s; n = (n - 1) / 26; }
+        return s;
+    }
+
+    public static string SheetPathOf(Dictionary<string, byte[]> z, string sheetName)
+    {
+        System.Xml.XmlDocument wb = Xml(z["xl/workbook.xml"]);
+        string rid = null;
+        foreach (System.Xml.XmlNode n in wb.GetElementsByTagName("sheet"))
+            if (N(((System.Xml.XmlElement)n).GetAttribute("name")) == N(sheetName))
+                foreach (System.Xml.XmlAttribute a in n.Attributes) if (a.LocalName == "id") rid = a.Value;
+        if (rid == null) throw new Exception("找不到 " + sheetName + " 分頁。");
+        string target = null;
+        System.Xml.XmlDocument rels = Xml(z["xl/_rels/workbook.xml.rels"]);
+        foreach (System.Xml.XmlNode n in rels.GetElementsByTagName("Relationship"))
+            if (((System.Xml.XmlElement)n).GetAttribute("Id") == rid) target = ((System.Xml.XmlElement)n).GetAttribute("Target");
+        if (target == null) throw new Exception("找不到 " + sheetName + " 分頁的檔案。");
+        target = target.TrimStart(new char[] { '/' });
+        return target.StartsWith("xl/") ? target : "xl/" + target;
+    }
+
+    // 把 {列號 → 文字} 寫進指定欄 (字串直接放在儲存格裡),直接覆蓋原檔
+    public static string WriteCells(string path, string sheetName, int col, Dictionary<int, string> vals)
+    {
+        List<RawEntry> es = ReadRaw(ReadAllShared(path));
+        Dictionary<string, byte[]> z = new Dictionary<string, byte[]>(StringComparer.OrdinalIgnoreCase);
+        foreach (RawEntry e in es) if (e.Name == "xl/workbook.xml" || e.Name == "xl/_rels/workbook.xml.rels") z[e.Name] = Inflate(e);
+        string sp = SheetPathOf(z, sheetName);
+        RawEntry t = null;
+        foreach (RawEntry e in es) if (string.Equals(e.Name, sp, StringComparison.OrdinalIgnoreCase)) t = e;
+        if (t == null) throw new Exception("找不到工作表檔案。");
+        System.Xml.XmlDocument doc = Xml(Inflate(t));
+        string ns = doc.DocumentElement.NamespaceURI;
+        System.Xml.XmlNode sd = null;
+        foreach (System.Xml.XmlNode n in doc.GetElementsByTagName("sheetData")) sd = n;
+        if (sd == null) throw new Exception("工作表格式不符。");
+        string cn = ColName(col);
+        foreach (KeyValuePair<int, string> kv in vals)
+        {
+            System.Xml.XmlElement row = null;
+            foreach (System.Xml.XmlNode n in sd.ChildNodes)
+            {
+                System.Xml.XmlElement re = n as System.Xml.XmlElement;
+                if (re != null && re.LocalName == "row" && re.GetAttribute("r") == kv.Key.ToString()) { row = re; break; }
+            }
+            if (row == null)
+            {
+                row = doc.CreateElement("row", ns); row.SetAttribute("r", kv.Key.ToString());
+                System.Xml.XmlNode before = null;
+                foreach (System.Xml.XmlNode n in sd.ChildNodes)
+                {
+                    System.Xml.XmlElement re = n as System.Xml.XmlElement; int rn;
+                    if (re != null && int.TryParse(re.GetAttribute("r"), out rn) && rn > kv.Key) { before = n; break; }
+                }
+                if (before != null) sd.InsertBefore(row, before); else sd.AppendChild(row);
+            }
+            string addr = cn + kv.Key;
+            System.Xml.XmlElement cell = null; System.Xml.XmlNode bf = null;
+            foreach (System.Xml.XmlNode n in row.ChildNodes)
+            {
+                System.Xml.XmlElement ce = n as System.Xml.XmlElement;
+                if (ce == null) continue;
+                string r = ce.GetAttribute("r");
+                if (r == addr) { cell = ce; break; }
+                int i = 0; while (i < r.Length && char.IsLetter(r[i])) i++;
+                if (bf == null && ColNum(r.Substring(0, i)) > col) bf = n;
+            }
+            if (cell == null)
+            {
+                cell = doc.CreateElement("c", ns); cell.SetAttribute("r", addr);
+                if (bf != null) row.InsertBefore(cell, bf); else row.AppendChild(cell);
+            }
+            while (cell.HasChildNodes) cell.RemoveChild(cell.FirstChild);
+            cell.SetAttribute("t", "inlineStr");
+            System.Xml.XmlElement isEl = doc.CreateElement("is", ns);
+            System.Xml.XmlElement tEl = doc.CreateElement("t", ns);
+            tEl.SetAttribute("space", "http://www.w3.org/XML/1998/namespace", "preserve");
+            tEl.InnerText = kv.Value;
+            isEl.AppendChild(tEl); cell.AppendChild(isEl);
+        }
+        byte[] nd;
+        using (System.IO.MemoryStream ms = new System.IO.MemoryStream())
+        {
+            System.Xml.XmlWriterSettings st = new System.Xml.XmlWriterSettings();
+            st.Encoding = new UTF8Encoding(false);
+            using (System.Xml.XmlWriter w = System.Xml.XmlWriter.Create(ms, st)) doc.Save(w);
+            nd = ms.ToArray();
+        }
+        using (System.IO.MemoryStream o = new System.IO.MemoryStream())
+        {
+            using (System.IO.Compression.DeflateStream df = new System.IO.Compression.DeflateStream(o, System.IO.Compression.CompressionMode.Compress, true))
+                df.Write(nd, 0, nd.Length);
+            t.Data = o.ToArray();
+        }
+        t.Method = 8; t.Crc = Crc32(nd); t.USize = nd.Length;
+
+        string tmp = path + ".tmp";
+        using (System.IO.FileStream fs = new System.IO.FileStream(tmp, System.IO.FileMode.Create))
+        {
+            List<int> offs = new List<int>();
+            foreach (RawEntry e in es)
+            {
+                offs.Add((int)fs.Position);
+                byte[] nm = Encoding.UTF8.GetBytes(e.Name);
+                int fl = (e.Flags & ~8) | 0x800;
+                WU32(fs, 0x04034B50); WU16(fs, 20); WU16(fs, fl); WU16(fs, e.Method); WU16(fs, e.Time); WU16(fs, e.Date);
+                WU32(fs, e.Crc); WU32(fs, (uint)e.Data.Length); WU32(fs, (uint)e.USize); WU16(fs, nm.Length); WU16(fs, 0);
+                fs.Write(nm, 0, nm.Length); fs.Write(e.Data, 0, e.Data.Length);
+            }
+            int cdStart = (int)fs.Position;
+            for (int i = 0; i < es.Count; i++)
+            {
+                RawEntry e = es[i];
+                byte[] nm = Encoding.UTF8.GetBytes(e.Name);
+                int fl = (e.Flags & ~8) | 0x800;
+                WU32(fs, 0x02014B50); WU16(fs, 20); WU16(fs, 20); WU16(fs, fl); WU16(fs, e.Method); WU16(fs, e.Time); WU16(fs, e.Date);
+                WU32(fs, e.Crc); WU32(fs, (uint)e.Data.Length); WU32(fs, (uint)e.USize); WU16(fs, nm.Length);
+                WU16(fs, 0); WU16(fs, 0); WU16(fs, 0); WU16(fs, 0); WU32(fs, 0); WU32(fs, (uint)offs[i]);
+                fs.Write(nm, 0, nm.Length);
+            }
+            int cdLen = (int)fs.Position - cdStart;
+            WU32(fs, 0x06054B50); WU16(fs, 0); WU16(fs, 0); WU16(fs, es.Count); WU16(fs, es.Count); WU32(fs, (uint)cdLen); WU32(fs, (uint)cdStart); WU16(fs, 0);
+        }
+        System.IO.File.Copy(tmp, path, true);
+        System.IO.File.Delete(tmp);
+        return "";
+    }
+    static void WU16(System.IO.Stream s, int v) { s.WriteByte((byte)(v & 0xFF)); s.WriteByte((byte)((v >> 8) & 0xFF)); }
+    static void WU32(System.IO.Stream s, uint v) { WU16(s, (int)(v & 0xFFFF)); WU16(s, (int)(v >> 16)); }
+
+    public static SgForm Load(string path)
+    {
+        Dictionary<string, byte[]> z = ReadZip(path);
+        if (!z.ContainsKey("xl/workbook.xml")) throw new Exception("不是有效的 xlsx 檔。");
+        List<string> ss = new List<string>();
+        if (z.ContainsKey("xl/sharedStrings.xml"))
+            foreach (System.Xml.XmlNode si in Xml(z["xl/sharedStrings.xml"]).GetElementsByTagName("si"))
+            {
+                StringBuilder sb = new StringBuilder();
+                foreach (System.Xml.XmlNode ch in si.ChildNodes)
+                {
+                    if (ch.LocalName == "t") sb.Append(ch.InnerText);
+                    else if (ch.LocalName == "r") foreach (System.Xml.XmlNode t in ch.ChildNodes) if (t.LocalName == "t") sb.Append(t.InnerText);
+                }
+                ss.Add(sb.ToString());
+            }
+        SgForm f = new SgForm();
+        f.FileName = System.IO.Path.GetFileName(path);
+        f.Path = path;
+        Dictionary<long, string> sg = ReadSheet(z, ss, "SG");
+        if (sg == null) throw new Exception("表單裡找不到「SG」分頁。");
+        Dictionary<long, string> comp = ReadSheet(z, ss, "Component");
+        if (comp != null)
+            for (int r = 1; r <= 4 && f.Tool.Length == 0; r++)
+                for (int c = 1; c <= 20; c++)
+                    if (N(Get(comp, r, c)) == "eqname") { f.Tool = Get(comp, r, c + 1); break; }
+
+        int cGas = 0, cComp = 0, cUnit = 0, cTpoc = 0, cP = 0, cF = 0, cSize = 0, cTake = 0;
+        for (int r = 1; r <= 2; r++)
+            for (int c = 1; c <= 60; c++)
+            {
+                string h = N(Get(sg, r, c));
+                if (h == "gascategory") cGas = c;
+                else if (h == "component") cComp = c;
+                else if (h == "unitcode") cUnit = c;
+                else if (h.Contains("tpocnumber")) cTpoc = c;
+                else if (h == "pressure") cP = c;
+                else if (h == "flow") cF = c;
+                else if (h == "sizeod") cSize = c;
+                else if (h == "takeoffno") cTake = c;
+            }
+        if (cGas == 0) throw new Exception("SG 分頁找不到 Gas_Category 欄。");
+        if (cTake == 0) throw new Exception("SG 分頁找不到 Take_Off_No 欄。");
+        f.TakeCol = cTake;
+        int blank = 0;
+        for (int r = 3; r <= 400 && blank < 5; r++)
+        {
+            string gas = Get(sg, r, cGas), tp = cTpoc > 0 ? Get(sg, r, cTpoc) : "";
+            if (gas.Length == 0 && tp.Length == 0) { blank++; continue; }
+            blank = 0;
+            FormRow w = new FormRow();
+            w.Row = r; w.Gas = gas; w.Tpoc = tp; w.TakeOff = Get(sg, r, cTake);
+            w.Component = cComp > 0 ? Get(sg, r, cComp) : "";
+            w.Unit = cUnit > 0 ? Get(sg, r, cUnit) : "";
+            w.Size = cSize > 0 ? Get(sg, r, cSize) : "";
+            string t = tp;
+            if (f.Tool.Length > 0 && t.StartsWith(f.Tool + "-", StringComparison.OrdinalIgnoreCase)) t = t.Substring(f.Tool.Length + 1);
+            else if (t.IndexOf('-') > 0 && Regex.IsMatch(t, @"^[A-Za-z0-9]+-[A-Za-z]{2}\d+-")) t = t.Substring(t.IndexOf('-') + 1);
+            w.TpocShort = t;
+            if (cP > 0)
+            {
+                double pv = Num(Get(sg, r, cP));
+                if (!double.IsNaN(pv)) { w.P = Math.Round(PressureKg(pv, Get(sg, r, cP + 2)), 2); w.Pressure = Fmt(w.P); }
+            }
+            if (cF > 0)
+            {
+                double fv = Num(Get(sg, r, cF));
+                if (!double.IsNaN(fv)) { w.F = Math.Round(FlowLpm(fv, Get(sg, r, cF + 2)), 2); w.Flow = Fmt(w.F); }
+            }
+            f.Rows.Add(w);
+        }
+        if (f.Rows.Count == 0) throw new Exception("SG 分頁沒有資料列 (從第 3 列開始)。");
+        return f;
+    }
+}
+
+// ===== Book (TAKE OFF BOOK) xlsx 讀取:只讀點位清單,不需要開 Excel =====
+class BookRow
+{
+    public int Row;
+    public string Tool = "", Gas = "", Code = "", Stick = "", Chamber = "", Pressure = "", Flow = "", Supply = "";
+    public string Combined { get { return Stick.Length > 0 ? Code + "-" + Stick : Code; } }
+}
+
+class BookFile
+{
+    public string FileName = "", Sheet = "";
+    public List<BookRow> Rows = new List<BookRow>();
+
+    static List<string> SheetNames(Dictionary<string, byte[]> z)
+    {
+        List<string> l = new List<string>();
+        foreach (System.Xml.XmlNode n in SgForm.Xml(z["xl/workbook.xml"]).GetElementsByTagName("sheet"))
+            l.Add(((System.Xml.XmlElement)n).GetAttribute("name"));
+        return l;
+    }
+
+    public static bool LooksLikeForm(string path)
+    {
+        Dictionary<string, byte[]> z = SgForm.ReadZip(path);
+        if (!z.ContainsKey("xl/workbook.xml")) return false;
+        bool sg = false, bg = false;
+        foreach (string n in SheetNames(z)) { string k = SgForm.N(n); if (k == "sg") sg = true; if (k == "bg") bg = true; }
+        return sg && bg;
+    }
+
+    static string[] Hdr(params string[] names)
+    {
+        string[] r = new string[names.Length];
+        for (int i = 0; i < names.Length; i++) r[i] = SheetData.Norm(names[i]);
+        return r;
+    }
+    static int Pick(Dictionary<int, string> row, string[] names)
+    {
+        foreach (KeyValuePair<int, string> kv in row)
+            foreach (string n in names) if (SheetData.Norm(kv.Value) == n) return kv.Key;
+        return 0;
+    }
+
+    public static BookFile Load(string path)
+    {
+        Dictionary<string, byte[]> z = SgForm.ReadZip(path);
+        if (!z.ContainsKey("xl/workbook.xml")) throw new Exception("不是有效的 xlsx 檔。");
+        List<string> ss = new List<string>();
+        if (z.ContainsKey("xl/sharedStrings.xml"))
+            using (System.Xml.XmlReader xr = System.Xml.XmlReader.Create(new System.IO.MemoryStream(z["xl/sharedStrings.xml"])))
+            {
+                StringBuilder sb = null;
+                bool adv = false;
+                while (adv || xr.Read())
+                {
+                    adv = false;
+                    if (xr.NodeType == System.Xml.XmlNodeType.Element && xr.LocalName == "si")
+                    {
+                        if (xr.IsEmptyElement) ss.Add(""); else sb = new StringBuilder();
+                    }
+                    else if (xr.NodeType == System.Xml.XmlNodeType.Element && xr.LocalName == "rPh") { xr.Skip(); adv = true; }
+                    else if (xr.NodeType == System.Xml.XmlNodeType.Element && xr.LocalName == "t" && sb != null)
+                    {
+                        if (!xr.IsEmptyElement) { sb.Append(xr.ReadElementContentAsString()); adv = true; }
+                    }
+                    else if (xr.NodeType == System.Xml.XmlNodeType.EndElement && xr.LocalName == "si" && sb != null) { ss.Add(sb.ToString()); sb = null; }
+                }
+            }
+        string[] hCode = Hdr("VMB Code", "Take off or VMB", "[VMB][Submain]Code"), hTool = Hdr("Source /Tool Code", "EQ Name", "Tool Code");
+        string[] hGas = Hdr("GAS Name"), hStick = Hdr("VMBStick", "Stick"), hCh = Hdr("Tool Chamber"), hP = Hdr("Tool Pressure(kg/cm2)", "Tool Pressure"), hF = Hdr("Tool Max Flow (LPM)", "Tool Max Flow"), hSup = Hdr("Supply Status");
+
+        foreach (string sheet in SheetNames(z))
+        {
+            string sp;
+            try { sp = SgForm.SheetPathOf(z, sheet); } catch (Exception) { continue; }
+            if (!z.ContainsKey(sp)) continue;
+            BookFile bf = new BookFile(); bf.FileName = System.IO.Path.GetFileName(path); bf.Sheet = sheet;
+            int cCode = 0, cTool = 0, cGas = 0, cStick = 0, cCh = 0, cP = 0, cF = 0, cSup = 0, headerRow = 0, curRow = -1;
+            Dictionary<int, string> cur = new Dictionary<int, string>();
+            bool found = false;
+            using (System.Xml.XmlReader xr = System.Xml.XmlReader.Create(new System.IO.MemoryStream(z[sp])))
+            {
+                bool more = xr.Read();
+                while (more)
+                {
+                    if (xr.NodeType == System.Xml.XmlNodeType.Element && xr.LocalName == "c")
+                    {
+                        string r = xr.GetAttribute("r") ?? "", t = xr.GetAttribute("t") ?? "";
+                        int i = 0; while (i < r.Length && char.IsLetter(r[i])) i++;
+                        int col = SgForm.ColNum(r.Substring(0, i)), rowNo;
+                        int.TryParse(r.Substring(i), out rowNo);
+                        string v = null;
+                        if (!xr.IsEmptyElement)
+                        {
+                            using (System.Xml.XmlReader sub = xr.ReadSubtree())
+                            {
+                                bool adv = false;
+                                sub.Read();
+                                while (adv || sub.Read())
+                                {
+                                    adv = false;
+                                    if (sub.NodeType == System.Xml.XmlNodeType.Element && (sub.LocalName == "v" || sub.LocalName == "t"))
+                                    { v = (v ?? "") + sub.ReadElementContentAsString(); adv = true; }
+                                }
+                            }
+                        }
+                        more = xr.Read();
+                        if (v != null && t == "s") { int si; v = int.TryParse(v, out si) && si >= 0 && si < ss.Count ? ss[si] : ""; }
+                        if (rowNo != curRow)
+                        {
+                            Flush(bf, cur, curRow, ref found, ref headerRow, ref cCode, ref cTool, ref cGas, ref cStick, ref cCh, ref cP, ref cF, ref cSup, hCode, hTool, hGas, hStick, hCh, hP, hF, hSup);
+                            cur = new Dictionary<int, string>(); curRow = rowNo;
+                            if (!found && rowNo > 60) break;
+                        }
+                        if (v != null) { v = v.Trim(); if (v.Length > 0) cur[col] = v; }
+                    }
+                    else more = xr.Read();
+                }
+            }
+            Flush(bf, cur, curRow, ref found, ref headerRow, ref cCode, ref cTool, ref cGas, ref cStick, ref cCh, ref cP, ref cF, ref cSup, hCode, hTool, hGas, hStick, hCh, hP, hF, hSup);
+            if (found) return bf;
+        }
+        throw new Exception("Book 裡找不到點位清單 (需要有 VMB Code、Source /Tool Code、GAS Name 這幾個標題)。");
+    }
+
+    static void Flush(BookFile bf, Dictionary<int, string> row, int rowNo, ref bool found, ref int headerRow, ref int cCode, ref int cTool, ref int cGas, ref int cStick, ref int cCh, ref int cP, ref int cF, ref int cSup,
+        string[] hCode, string[] hTool, string[] hGas, string[] hStick, string[] hCh, string[] hP, string[] hF, string[] hSup)
+    {
+        if (rowNo < 0 || row.Count == 0) return;
+        if (!found)
+        {
+            int a = Pick(row, hCode), b = Pick(row, hTool), c = Pick(row, hGas);
+            if (a > 0 && b > 0 && c > 0)
+            {
+                found = true; headerRow = rowNo; cCode = a; cTool = b; cGas = c;
+                cStick = Pick(row, hStick); cCh = Pick(row, hCh); cP = Pick(row, hP); cF = Pick(row, hF); cSup = Pick(row, hSup);
+            }
+            return;
+        }
+        string code; row.TryGetValue(cCode, out code);
+        if (string.IsNullOrEmpty(code)) return;
+        BookRow br = new BookRow();
+        br.Row = rowNo; br.Code = code;
+        string v;
+        if (row.TryGetValue(cTool, out v)) br.Tool = v;
+        if (row.TryGetValue(cGas, out v)) br.Gas = v;
+        if (cStick > 0 && row.TryGetValue(cStick, out v)) br.Stick = v;
+        if (cCh > 0 && row.TryGetValue(cCh, out v)) br.Chamber = v;
+        if (cP > 0 && row.TryGetValue(cP, out v)) br.Pressure = v;
+        if (cF > 0 && row.TryGetValue(cF, out v)) br.Flow = v;
+        if (cSup > 0 && row.TryGetValue(cSup, out v)) br.Supply = v;
+        bf.Rows.Add(br);
+    }
+}
+
+class CmpRow
+{
+    public string Status = "", Detail = "";
+    public FormRow F; public PdfGroup G;
+    public int BookRow;
+    public string Chamber = "", Pressure = "", Flow = "", TakeNew = "";
+    public bool Writable;
+}
+
+class MainForm : Form
+{
+    TabControl tabs;
+    ComboBox cbScada, cbLoc, cbGas, cbStick, cbSupply;
+    MultiCombo mcArea;
+    FilterCombo fcGas;
+    CheckBox chkPipe;
+    Label lblPipe;
+    const string NoChange = "(不變更)";
+    const string DefaultSupply = "預排";   // 自動填寫分頁 Supply Status 的預設值
+    const string AppVersion = "B 1.72";     // 版本顯示 (視窗右上角),改版時修改這裡
+    TextBox tbToolQ, tbSupDate, tbSupTools;
+    PdfDrawing pdf;                 // 匯入的單線圖
+    List<string> pdfGases;          // 單線圖上的氣體 (GAS Name 只能選這些;null = 不限制)
+    string lastFlowKey = "";
+    ListView lvPdf;
+    Label lblPdfInfo;
+    StepBar stepBar;
+    DropCard pdfCard;
+    ComboBox cbField;
+    CheckBox chkExact;
+    ListView lvPts;
+    Label lblPts, lblVer;
+    string autoTool = "";
+    CheckBox chkTee;
+    NumericUpDown numTee;
+    Panel pnlTee;
+    List<TextBox> teeBoxes = new List<TextBox>();
+    const string TeeSourceChamber = "V.P";   // 開Tee時,選中列的 Tool Chamber 固定填這個
+    SearchCombo scSrc, scTgt;
+    Label lblSrcInfo, lblTgtInfo;
+    CheckBox chkRecalc;
+    string updKey = "";
+    string teeErr = "";
+    string teeNote = "";
+    TextBox tbPos;
+    TextBox[] fb = new TextBox[10];
+    TextBox tbMach { get { return fb[3]; } }
+    ListBox lbCand;
+    Label status;
+    CheckBox chkTop;
+
+    // 輸入格的灰色提示字 (輸入格是空的時候顯示,開始輸入就消失)
+    static void SetCue(TextBox tb, string text)
+    {
+        Label lb = new Label { Text = text, AutoSize = true, ForeColor = Color.Gray, BackColor = Color.Transparent, Cursor = Cursors.IBeam, Location = new Point(0, 0) };
+        lb.Click += delegate { tb.Focus(); };
+        tb.Controls.Add(lb);
+        EventHandler update = delegate { lb.Visible = tb.Text.Length == 0; };
+        tb.TextChanged += update;
+        update(null, null);
+    }
+
+    string lastKey = "";
+    string autoMach = "";
+    object lastWs;
+    int lastStickCol;
+    bool suppressSelect;
+    bool rebuilding;
+    bool stage1Done;      // 是否已按過「3. 先篩選一次」(必須先篩選,4、5 與找最近點才能使用)
+    bool availHasArea, availHasGas;
+    List<string[]> avail = new List<string[]>();   // 可選的點位列:{Scada, Location, Area, Gas} (Supply Status 為「空」的列)
+    List<Cand> pool = new List<Cand>();
+
+    static readonly string[] FillHeaders = {
+        "DEPT", "Source /Tool Code", "Tool Chamber", "機台柱位", "Tool Pressure(kg/cm2)",
+        "Tool Max Flow (LPM)", "EQ(K)", "承商排點日期", "排點廠商", "ODD Date" };
+    static readonly string[] FillCues = { "DF", "KOXDL12300", "Mainframe", "4/T", "", "", "160S_Ramp", "261011", "", "261011" };
+    const string FixedVendor = "錸恩帕斯";
+
+    public MainForm()
+    {
+        Text = "Quick book " + AppVersion.Replace("B ", "");     // 視窗標題:Quick book + 版本數字
+        try { Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath); } catch { }
+        Font = new Font("Microsoft JhengHei UI", 10f);
+        BackColor = Ui.Bg; ForeColor = Ui.Txt;
+        AutoScaleMode = AutoScaleMode.None;
+        FormBorderStyle = FormBorderStyle.FixedDialog;
+        MaximizeBox = false;
+        StartPosition = FormStartPosition.CenterScreen;
+        ClientSize = new Size(472, 736);
+        TopMost = true;
+
+        stepBar = new StepBar { Location = new Point(8, 6), Size = new Size(400, 34) };
+        Controls.Add(stepBar);
+        tabs = new TabControlEx { Location = new Point(8, 44), Size = new Size(456, 580), DrawMode = TabDrawMode.OwnerDrawFixed, ItemSize = new Size(72, 30), SizeMode = TabSizeMode.Fixed, Padding = new Point(6, 4) };
+        tabs.DrawItem += DrawTab;
+        TabPage tpF = new TabPage("篩選");
+        TabPage tpA = new TabPage("自動填寫");
+        TabPage tpP = new TabPage("機台點位資訊");
+        TabPage tpU = new TabPage("更新點位");
+        TabPage tpD = new TabPage("單線圖");
+        TabPage tpC = new TabPage("表單填入");
+        tabs.TabPages.Add(tpD);
+        tabs.TabPages.Add(tpF);
+        tabs.TabPages.Add(tpA);
+        tabs.TabPages.Add(tpP);
+        tabs.TabPages.Add(tpU);
+        tabs.TabPages.Add(tpC);
+        foreach (TabPage tp0 in tabs.TabPages) { tp0.UseVisualStyleBackColor = false; tp0.BackColor = Ui.Bg; }
+        Controls.Add(tabs);
+        stepBar.StepClicked += delegate (int i) { tabs.SelectedIndex = i == 3 ? 5 : i; };
+        BuildFilterTab(tpF);
+        BuildFillTab(tpA);
+        BuildPointsTab(tpP);
+        BuildUpdateTab(tpU);
+        BuildPdfTab(tpD);
+        BuildFormTab(tpC);
+        foreach (TabPage tp2 in tabs.TabPages) RoundBox.WrapChildren(tp2);
+        StretchPages();
+        foreach (TabPage tp1 in tabs.TabPages) foreach (Control c1 in tp1.Controls) c1.Top += 12;   // 頁面上方多留空間
+
+        // 版本顯示在標籤列右側 (先建好所有控制項,最後一起依螢幕縮放放大)
+        lblVer = new Label
+        {
+            Text = AppVersion, AutoSize = false, TextAlign = ContentAlignment.MiddleRight,
+            Location = new Point(410, 12), Size = new Size(54, 22),
+            ForeColor = Ui.Muted, BackColor = Color.Transparent
+        };
+        Controls.Add(lblVer);
+        lblVer.BringToFront();
+
+        status = new StatusBanner { Location = new Point(8, 632), Size = new Size(456, 66), ForeColor = Color.DimGray };
+        status.Text = "請先切換到資料所在的工作表。";
+        Controls.Add(status);
+
+        chkTop = new CheckBox { Text = "視窗置頂 (浮在 Excel 上方)", Checked = true, Location = new Point(14, 706), AutoSize = true };
+        chkTop.CheckedChanged += delegate { TopMost = chkTop.Checked; };
+        Controls.Add(chkTop);
+
+        tabs.SelectedIndexChanged += delegate { RefreshSteps(); };
+        tabs.SelectedIndexChanged += delegate
+        {
+            string tool = fb[1].Text.Trim();
+            if (tabs.SelectedIndex == 3 && cbField.SelectedIndex == 0 && tool.Length > 0 && (tbToolQ.Text.Length == 0 || tbToolQ.Text == autoTool))
+            { tbToolQ.Text = tool; autoTool = tool; }
+        };
+        tabs.SelectedIndexChanged += delegate
+        {
+            if (tabs.SelectedIndex != 4) return;
+            if (tbSupTools.Text.Trim().Length == 0 && fb[1].Text.Trim().Length > 0) tbSupTools.Text = fb[1].Text.Trim();
+            try { if (updKey != SheetData.SheetKey()) LoadUpdateRows(); }
+            catch (Exception e) { SetStatus(false, Xl.Msg(e)); }
+        };
+        Shown += delegate { Run(delegate { ReloadLists(); }); };
+        Activated += delegate
+        {
+            try { if (SheetData.SheetKey() != lastKey) ReloadLists(); }
+            catch (Exception e) { SetStatus(false, Xl.Msg(e)); }
+        };
+        tabs.SelectedIndexChanged += delegate
+        {
+            if (tabs.SelectedIndex == 2) { try { ApplyPdfFlow(false); } catch (Exception) { } }
+            if (tabs.SelectedIndex == 2 && (tbMach.Text.Length == 0 || tbMach.Text == autoMach) && tbPos.Text.Trim().Length > 0)
+            { tbMach.Text = tbPos.Text.Trim(); autoMach = tbMach.Text; }
+        };
+        ScaleUi();
+    }
+
+    // 內容寬度由 378 拉到 424,讓每一頁向右滿版
+    void StretchPages()
+    {
+        double k = 424.0 / 378.0;
+        foreach (TabPage tp in tabs.TabPages)
+            foreach (Control c in tp.Controls)
+            {
+                if (tp.Text == "表單填入") break;
+                if (c.Right > 420) continue;      // 已經是滿版寬度
+                c.Left = 12 + (int)Math.Round((c.Left - 12) * k);
+                c.Width = (int)Math.Round(c.Width * k);
+            }
+        SetCols(lvPdf, new int[] { 56, 48, 136, 90, 65 });
+        SetCols(lvPts, new int[] { 100, 86, 209 });
+        SetCols(lvForm, new int[] { 62, 78, 62, 112, 81 });
+    }
+    static void SetCols(ListView lv, int[] w)
+    { if (lv != null) for (int i = 0; i < w.Length && i < lv.Columns.Count; i++) lv.Columns[i].Width = w[i]; }
+
+    // 依螢幕縮放倍率放大整個畫面 (高解析螢幕上保持清晰,不被 Windows 拉伸變糊)
+    void ScaleUi()
+    {
+        float s = Ui.S;
+        if (s <= 1.01f) return;
+        SuspendLayout();
+        Scale(new SizeF(s, s));
+        ClientSize = new Size(Ui.P(472), Ui.P(736));
+        tabs.ItemSize = new Size(Ui.P(72), Ui.P(30));
+        foreach (ListView lv in new ListView[] { lvPdf, lvPts, lvForm })
+            if (lv != null) foreach (ColumnHeader ch in lv.Columns) ch.Width = Ui.P(ch.Width);
+        ResumeLayout(true);
+    }
+
+    void DrawTab(object sender, DrawItemEventArgs e)
+    {
+        TabControl tc = (TabControl)sender;
+        bool sel = e.Index == tc.SelectedIndex;
+        Rectangle r = tc.GetTabRect(e.Index);
+        using (SolidBrush b = new SolidBrush(Ui.Bg)) e.Graphics.FillRectangle(b, r.X - 2, r.Y - 2, r.Width + 4, r.Height + 2);
+        using (Font f = new Font("Microsoft JhengHei UI", 8.5f, sel ? FontStyle.Bold : FontStyle.Regular))
+            TextRenderer.DrawText(e.Graphics, tc.TabPages[e.Index].Text, f, r, sel ? Ui.Teal : Ui.Muted,
+                TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPadding);
+        if (sel) using (SolidBrush ub = new SolidBrush(Ui.Teal)) e.Graphics.FillRectangle(ub, r.X + 8, r.Bottom - 3, r.Width - 16, 3);
+    }
+
+    void RefreshSteps()
+    {
+        if (stepBar == null) return;
+        int ti = tabs.SelectedIndex;
+        stepBar.Current = ti < 3 ? ti : (ti == 5 ? 3 : -1);
+        stepBar.Done[0] = pdf != null;
+        stepBar.Done[1] = stage1Done;
+        stepBar.Done[2] = false;
+        stepBar.Done[3] = form != null;
+        stepBar.Invalidate();
+    }
+
+    static Label L(string t, int x, int y)
+    { return new Label { Text = t, Location = new Point(x, y), AutoSize = true }; }
+
+    ComboBox Combo(int x, int y, int w)
+    {
+        return new RoundCombo { Location = new Point(x, y), Size = new Size(w, 28), DropDownStyle = ComboBoxStyle.DropDownList };
+    }
+
+    void BuildFilterTab(TabPage p)
+    {
+        // 最上面:檢查 Area、檢查已移除機台
+        Button chkArea = new RoundButton { Text = "檢查 Area", Location = new Point(12, 6), Size = new Size(184, 30) };
+        chkArea.Click += delegate { Run(CheckArea); };
+        p.Controls.Add(chkArea);
+        Button chkRemBtn = new RoundButton { Text = "檢查已移除機台", Location = new Point(206, 6), Size = new Size(184, 30) };
+        chkRemBtn.Click += delegate { Run(CheckRemoved); };
+        p.Controls.Add(chkRemBtn);
+
+        // 步驟 1、2
+        p.Controls.Add(L("1. VMB Scada Status", 12, 48));
+        cbScada = Combo(12, 70, 184); p.Controls.Add(cbScada);
+        p.Controls.Add(L("2. Tool Location", 206, 48));
+        cbLoc = Combo(206, 70, 184); p.Controls.Add(cbLoc);
+        cbScada.SelectedIndexChanged += delegate { ResetStage1(); };
+        cbLoc.SelectedIndexChanged += delegate { ResetStage1(); };
+
+        // 步驟 3
+        Button b1 = new RoundButton { Text = "3. 先篩選一次", Location = new Point(12, 108), Size = new Size(230, 34) };
+        b1.Click += delegate { Run(FilterStage1); };
+        p.Controls.Add(b1);
+        p.Controls.Add(new Label { Text = "另固定篩 Supply Status =「空」(空白也算)", Location = new Point(250, 110), Size = new Size(150, 34), ForeColor = Color.FromArgb(33, 115, 70), Font = new Font("Microsoft JhengHei UI", 8.5f) });
+
+        // 步驟 4、5
+        p.Controls.Add(L("4. VMB Area (可多選)", 12, 154));
+        mcArea = new MultiCombo { Location = new Point(12, 176), Size = new Size(184, 28) };
+        p.Controls.Add(mcArea);
+        p.Controls.Add(L("5. GAS Name (可多個,用空白或逗號分開)", 206, 154));
+        cbGas = Combo(206, 176, 184); p.Controls.Add(cbGas);
+        fcGas = new FilterCombo(cbGas);
+        cbGas.Leave += delegate
+        {
+            if (!stage1Done || !fcGas.Invalid) return;
+            string typed = fcGas.FirstInvalid();
+            Run(delegate { SetStatus(false, "GAS Name「" + typed + "」不在清單中。" + DiagnoseGas(typed)); });
+        };
+        cbGas.Leave += delegate { try { ApplyPdfFlow(false); } catch (Exception) { } };
+        mcArea.Changed += delegate { if (stage1Done && !rebuilding) UpdateGasList(); };
+
+        // 步驟 6
+        p.Controls.Add(L("6. 柱位 (例:6/t、6.5/f、65f0)", 12, 214));
+        tbPos = new TextBox { Location = new Point(12, 236), Size = new Size(184, 28) };
+        p.Controls.Add(tbPos);
+        Button b2 = new RoundButton { Text = "篩選並找最近點", Location = new Point(206, 232), Size = new Size(184, 36) };
+        b2.Click += delegate { Run(FindNearest); };
+        p.Controls.Add(b2);
+        tbPos.KeyDown += delegate (object s, KeyEventArgs e)
+        { if (e.KeyCode == Keys.Enter) { e.SuppressKeyPress = true; Run(FindNearest); } };
+
+        Button clear = new RoundButton { Text = "清除篩選", Location = new Point(12, 280), Size = new Size(120, 34) };
+        Button reload = new RoundButton { Text = "重新讀取資料", Location = new Point(140, 280), Size = new Size(120, 34) };
+        Button copy = new RoundButton { Text = "複製 VMBStick", Location = new Point(268, 280), Size = new Size(122, 34) };
+        clear.Click += delegate { Run(ClearFilter); };
+        reload.Click += delegate { Run(delegate { ReloadLists(); SetStatus(true, "已重新讀取資料。"); }); };
+        copy.Click += delegate
+        {
+            Cand c = CurrentStick();
+            if (c == null)
+            {
+                Group g = lbCand.SelectedItem as Group;
+                if (g != null && g.Sticks.Count > 0) c = g.Sticks[0];
+            }
+            if (c == null || c.Stick.Length == 0) { SetStatus(false, "沒有可複製的 VMBStick。"); return; }
+            Clipboard.SetText(c.Stick);
+            SetStatus(true, "已複製 VMBStick:" + c.Stick);
+        };
+        p.Controls.Add(clear); p.Controls.Add(reload); p.Controls.Add(copy);
+
+        p.Controls.Add(L("最近 10 組閥箱 (差值小優先、其次剩餘少的)", 12, 322));
+        lbCand = new ListBox { Location = new Point(12, 344), Size = new Size(378, 156), IntegralHeight = false, Font = new Font("Microsoft JhengHei UI", 9f) };
+        lbCand.SelectedIndexChanged += delegate
+        {
+            if (suppressSelect) return;
+            Group g = lbCand.SelectedItem as Group;
+            if (g == null || g.Sticks.Count == 0) return;
+            Cand c = g.Sticks[0];   // 預設選該閥箱剩餘的第一個 Stick
+            SelectStick(c);
+            UpdatePipePreview();
+            SetStatus(true, "已選 " + g.Code + ",自動填寫頁的 VMBStick 預設為「" + (c.Stick.Length > 0 ? c.Stick : c.Code) + "」。");
+            Run(delegate { GoToStick(c); });
+        };
+        p.Controls.Add(lbCand);
+    }
+
+    void BuildFillTab(TabPage p)
+    {
+        p.Controls.Add(L("VMBStick (填在哪一列):打字篩選,或輸入 Code-Stick", 12, 8));
+        cbStick = Combo(12, 30, 378);
+        cbStick.DropDownStyle = ComboBoxStyle.DropDown;        // 可手動打字篩選
+        cbStick.TextUpdate += delegate { StickTyped(); };
+        cbStick.Leave += delegate { StickLeave(); };
+        cbStick.KeyDown += delegate (object s2, KeyEventArgs e2)
+        {
+            if (e2.KeyCode == Keys.Enter && !cbStick.DroppedDown)
+            { e2.SuppressKeyPress = true; Run(delegate { TryResolveTyped(); }); }
+        };
+        cbStick.FormattingEnabled = true;
+        cbStick.Format += delegate (object s, ListControlConvertEventArgs e)
+        { Cand c = e.ListItem as Cand; if (c != null) e.Value = c.Label(); };
+        cbStick.SelectedIndexChanged += delegate
+        {
+            if (suppressSelect) return;
+            Cand c = cbStick.SelectedItem as Cand;
+            UpdatePipePreview();
+            if (c == null) return;
+            suppressSelect = true;
+            lbCand.SelectedIndex = -1;
+            for (int i = 0; i < lbCand.Items.Count; i++)
+                if (object.ReferenceEquals(lbCand.Items[i], c.Grp)) { lbCand.SelectedIndex = i; break; }
+            suppressSelect = false;
+            Run(delegate { GoToStick(c); });
+        };
+        p.Controls.Add(cbStick);
+
+        for (int i = 0; i < FillHeaders.Length; i++)
+        {
+            int x = (i % 2 == 0) ? 12 : 206;
+            int y = 60 + (i / 2) * 48;
+            p.Controls.Add(L(FillHeaders[i], x, y));
+            TextBox tb = new TextBox { Location = new Point(x, y + 20), Size = new Size(184, 28) };
+            if (i == 8)
+            {
+                tb.Text = FixedVendor;
+                tb.ReadOnly = true;
+                tb.BackColor = Ui.Inset;
+            }
+            else if (FillCues[i].Length > 0) SetCue(tb, FillCues[i]);
+            if (i == 7 || i == 9)      // 承商排點日期、ODD Date:輸入 261011 離開欄位時自動變成 2026/10/11
+            {
+                TextBox tbd = tb;
+                tbd.Leave += delegate { string nd = NormalizeDate(tbd.Text.Trim()); if (nd != null) tbd.Text = nd; };
+            }
+            fb[i] = tb;
+            p.Controls.Add(tb);
+        }
+
+        // Supply Status 下拉選單 (可選現有狀態,也可直接輸入)
+        p.Controls.Add(L("Supply Status (選擇要填入的狀態)", 12, 304));
+        cbSupply = new RoundCombo { Location = new Point(12, 324), Size = new Size(112, 28), DropDownStyle = ComboBoxStyle.DropDown };
+        cbSupply.Items.Add(NoChange);
+        cbSupply.Items.Add(DefaultSupply);
+        cbSupply.Text = DefaultSupply;
+        p.Controls.Add(cbSupply);
+
+        chkPipe = new CheckBox { Text = "自動填入管線長度 (差值 + 12~16,取 4 的倍數)", Checked = true, Location = new Point(12, 358), AutoSize = true };
+        chkPipe.CheckedChanged += delegate { UpdatePipePreview(); };
+        p.Controls.Add(chkPipe);
+        lblPipe = new Label { Location = new Point(12, 380), Size = new Size(378, 30), ForeColor = Color.DimGray, Font = new Font("Microsoft JhengHei UI", 9f) };
+        p.Controls.Add(lblPipe);
+
+        // 開Tee:複製選中列的資料,向下插入指定數量;每個 Tee 各自填自己的 Tool Chamber
+        chkTee = new CheckBox { Text = "開Tee", Location = new Point(12, 414), AutoSize = true };
+        Label lblTee = new Label { Text = "開Tee數量", Location = new Point(86, 417), AutoSize = true };
+        numTee = new NumericUpDown { Minimum = 0, Maximum = 12, Value = 3, Location = new Point(176, 412), Size = new Size(64, 28), Enabled = false };
+        Label lblTeeHint = new Label { Text = "各 Tee 的 Tool Chamber:", Location = new Point(250, 417), AutoSize = true, ForeColor = Color.DimGray, Font = new Font("Microsoft JhengHei UI", 8.5f) };
+        pnlTee = new Panel { Location = new Point(12, 444), Size = new Size(378, 66), AutoScroll = true, Visible = false };
+        chkTee.CheckedChanged += delegate
+        {
+            numTee.Enabled = chkTee.Checked;
+            fb[2].Enabled = !chkTee.Checked;      // 開Tee時,上方的 Tool Chamber 不可填寫
+            pnlTee.Visible = chkTee.Checked;
+            RebuildTeeBoxes();
+        };
+        numTee.ValueChanged += delegate { RebuildTeeBoxes(); };
+        numTee.Leave += delegate { RebuildTeeBoxes(); };
+        p.Controls.Add(chkTee); p.Controls.Add(lblTee); p.Controls.Add(numTee); p.Controls.Add(lblTeeHint); p.Controls.Add(pnlTee);
+
+        Button go = new RoundButton { Text = "寫入", Location = new Point(130, 322), Size = new Size(60, 32) };
+        go.Click += delegate { Run(ApplyFill); };
+        p.Controls.Add(go);
+        Button clearBtn = new RoundButton { Text = "清除填寫", Location = new Point(194, 322), Size = new Size(76, 32) };
+        clearBtn.Click += delegate { Run(ClearFill); };
+        p.Controls.Add(clearBtn);
+
+        p.Controls.Add(new Label
+        {
+            Text = "開Tee:選中列也會填入以上內容,Tool Chamber 固定 V.P;新列的 VMBStick 為空才依序填 1、2、3…",
+            Location = new Point(12, 512), Size = new Size(378, 32), ForeColor = Color.DimGray, Font = new Font("Microsoft JhengHei UI", 8f)
+        });
+        UpdatePipePreview();
+    }
+
+    // 依「開Tee數量」重建每個 Tee 的 Tool Chamber 填寫格 (保留已填的內容)
+    void RebuildTeeBoxes()
+    {
+        if (pnlTee == null) return;
+        int n;
+        if (!int.TryParse(numTee.Text.Trim(), out n)) n = 0;
+        if (n < 0) n = 0;
+        if (n > 12) n = 12;
+        List<string> old = new List<string>();
+        foreach (TextBox b0 in teeBoxes) old.Add(b0.Text);
+        pnlTee.SuspendLayout();
+        pnlTee.Controls.Clear();
+        teeBoxes.Clear();
+        for (int k = 0; k < n; k++)
+        {
+            TextBox tb = new TextBox { Location = new Point((k % 4) * 94, (k / 4) * 34), Size = new Size(90, 28), Text = k < old.Count ? old[k] : "" };
+            SetCue(tb, "Tee " + (k + 1));
+            pnlTee.Controls.Add(RoundBox.Box(tb));
+            teeBoxes.Add(tb);
+        }
+        pnlTee.ResumeLayout();
+    }
+
+    void UpdatePipePreview()
+    {
+        if (lblPipe == null || cbStick == null) return;
+        string hdr = "管線長度欄 (指定的兩種標題)";
+        Cand c = CurrentStick();
+        if (!chkPipe.Checked) lblPipe.Text = "管線長度欄位不會填入。";
+        else if (c == null) lblPipe.Text = "將填入 " + hdr + " (差值 + 12~16,取 4 的倍數)";
+        else if (c.Dist < 0) lblPipe.Text = c.NoPos ? "此氣源點無法得知是幾柱,不計算長度差值,管線長度不會填入。" : "此列尚無差值 (請在篩選分頁輸入柱位並找最近點),管線長度不會填入。";
+        else lblPipe.Text = "差值 " + c.Dist + " + " + (PipeLen(c.Dist) - c.Dist) + " = " + PipeLen(c.Dist) + " (4 的倍數),將填入 " + hdr;
+    }
+
+    void PopulateSupply(SheetData sd)
+    {
+        string prev = cbSupply.Text;
+        int col = sd.Need("Supply Status");
+        List<string> list = new List<string>();
+        HashSet<string> seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        for (int r = sd.HR + 1; r <= sd.LastRow; r++)
+        {
+            string t = sd.Cell(r, col);
+            if (t.Length > 0 && seen.Add(t)) list.Add(t);
+        }
+        if (seen.Add(DefaultSupply)) list.Add(DefaultSupply);   // 確保「預排」一定在選單裡
+        list.Sort(StringComparer.CurrentCultureIgnoreCase);
+        cbSupply.Items.Clear();
+        cbSupply.Items.Add(NoChange);
+        foreach (string t in list) cbSupply.Items.Add(t);
+        cbSupply.Text = (prev.Length > 0) ? prev : DefaultSupply;
+    }
+
+    // ===== 更新點位:把來源點位的填寫資料移到另一個點位 =====
+    static readonly string[] MoveHeaders = {
+        "DEPT", "Source /Tool Code", "Tool Chamber", "機台柱位", "Tool Pressure(kg/cm2)",
+        "Tool Max Flow (LPM)", "EQ(K)", "承商排點日期", "排點廠商", "Supply Status", SheetData.PipeHeader, "ODD Date" };
+    const int MvMach = 3, MvSupply = 9, MvPipe = 10;
+
+    void BuildUpdateTab(TabPage p)
+    {
+        p.Controls.Add(L("來源:原本的點位 (VMB Code-VMBStick,可打字篩選)", 12, 8));
+        ComboBox c1 = new RoundCombo { Location = new Point(12, 32), Size = new Size(378, 28) };
+        p.Controls.Add(c1);
+        scSrc = new SearchCombo(c1);
+        lblSrcInfo = new Label { Location = new Point(12, 64), Size = new Size(378, 22), ForeColor = Color.DimGray, Font = new Font("Microsoft JhengHei UI", 9f) };
+        p.Controls.Add(lblSrcInfo);
+
+        p.Controls.Add(L("目標:要移到的新點位 (可打字篩選)", 12, 100));
+        ComboBox c2 = new RoundCombo { Location = new Point(12, 124), Size = new Size(378, 28) };
+        p.Controls.Add(c2);
+        scTgt = new SearchCombo(c2);
+        lblTgtInfo = new Label { Location = new Point(12, 156), Size = new Size(378, 22), ForeColor = Color.DimGray, Font = new Font("Microsoft JhengHei UI", 9f) };
+        p.Controls.Add(lblTgtInfo);
+
+        c1.TextChanged += delegate { UpdateInfos(); };
+        c1.SelectedIndexChanged += delegate { UpdateInfos(); };
+        c2.TextChanged += delegate { UpdateInfos(); };
+        c2.SelectedIndexChanged += delegate { UpdateInfos(); };
+
+        chkRecalc = new CheckBox { Text = "管線長度依新點位重新計算 (差值 + 12~16,取 4 的倍數)", Checked = true, Location = new Point(12, 190), AutoSize = true };
+        p.Controls.Add(chkRecalc);
+
+        p.Controls.Add(new Label
+        {
+            Text = "會移動的欄位:DEPT、Source /Tool Code、Tool Chamber、機台柱位、Tool Pressure、Tool Max Flow、EQ(K)、承商排點日期、排點廠商、Supply Status、管線長度、ODD Date。",
+            Location = new Point(12, 222), Size = new Size(378, 64), ForeColor = Color.DimGray, Font = new Font("Microsoft JhengHei UI", 9f)
+        });
+
+        Button go = new RoundButton { Text = "執行移動", Location = new Point(12, 296), Size = new Size(184, 38) };
+        Button reload = new RoundButton { Text = "重新讀取清單", Location = new Point(206, 296), Size = new Size(184, 38) };
+        go.Click += delegate { Run(RunMove); };
+        reload.Click += delegate { Run(LoadUpdateRows); };
+        p.Controls.Add(go); p.Controls.Add(reload);
+
+        p.Controls.Add(new Label
+        {
+            Text = "來源的資料會移到目標,來源則被清空,Supply Status 改回「空」。執行前會先請你確認。",
+            Location = new Point(12, 340), Size = new Size(378, 40), ForeColor = Color.DimGray
+        });
+
+        // 預排 → 供氣中
+        p.Controls.Add(L("預排 → 供氣中:機台 (可多台,逗號或空白分隔)", 12, 388));
+        tbSupTools = new TextBox { Location = new Point(12, 410), Size = new Size(378, 28) };
+        p.Controls.Add(tbSupTools);
+        Button sw = new RoundButton { Text = "預排 → 供氣中", Location = new Point(12, 446), Size = new Size(138, 34) };
+        sw.Click += delegate { Run(PtsToSupplying); };
+        p.Controls.Add(sw);
+        p.Controls.Add(new Label { Text = "Supply Date", Location = new Point(160, 454), AutoSize = true });
+        tbSupDate = new TextBox { Location = new Point(270, 450), Size = new Size(110, 26) };
+        tbSupDate.Leave += delegate { string nd = NormalizeDate(tbSupDate.Text.Trim()); if (nd != null) tbSupDate.Text = nd; };
+        p.Controls.Add(tbSupDate);
+        p.Controls.Add(new Label
+        {
+            Text = "只改這些機台中 Supply Status 為「預排」的列。Supply Date 填 261011 會變成 2026/10/11;留空則不填。",
+            Location = new Point(12, 486), Size = new Size(378, 34), ForeColor = Color.DimGray, Font = new Font("Microsoft JhengHei UI", 8.5f)
+        });
+    }
+
+    static string Info(RowItem r)
+    {
+        if (r == null) return "";
+        return "機台:" + r.Tool + "   柱位:" + r.Mach + "   狀態:" + r.Supply;
+    }
+
+    void UpdateInfos()
+    {
+        if (scSrc == null || scTgt == null || lblSrcInfo == null || lblTgtInfo == null) return;
+        lblSrcInfo.Text = Info(scSrc.Selected);
+        lblTgtInfo.Text = Info(scTgt.Selected);
+    }
+
+    void LoadUpdateRows()
+    {
+        SheetData sd = SheetData.Load(null);
+        updKey = SheetData.SheetKey();
+        int cCode = sd.Need("VMB Code"), cStick = sd.FindStick(), cTool = sd.Need("Source /Tool Code");
+        int cMach = sd.Need("機台柱位"), cSup = sd.Need("Supply Status"), cDept = sd.Need("DEPT");
+        List<RowItem> list = new List<RowItem>();
+        for (int r = sd.HR + 1; r <= sd.LastRow; r++)
+        {
+            string code = sd.Cell(r, cCode);
+            if (code.Length == 0) continue;
+            RowItem it = new RowItem();
+            it.Row = r; it.Code = code; it.Stick = sd.Cell(r, cStick);
+            it.Tool = sd.Cell(r, cTool); it.Mach = sd.Cell(r, cMach);
+            it.Supply = sd.Cell(r, cSup); it.Dept = sd.Cell(r, cDept);
+            list.Add(it);
+        }
+        List<RowItem> listTgt = new List<RowItem>();
+        foreach (RowItem it2 in list) if (!IsForbiddenStick(it2.Stick)) listTgt.Add(it2);      // 目標不列出禁用的 Stick
+        scSrc.SetItems(list);
+        scTgt.SetItems(listTgt);
+        UpdateInfos();
+        SetStatus(true, "已讀取 " + list.Count + " 個點位。可在來源、目標欄位直接打字篩選。");
+    }
+
+    void RunMove()
+    {
+        RowItem s = scSrc.Selected, t = scTgt.Selected;
+        if (s == null || t == null) { SetStatus(false, "請從清單選擇(或完整輸入)來源與目標的 VMB Code-VMBStick。"); return; }
+        if (s.Row == t.Row) { SetStatus(false, "來源和目標是同一個點位。"); return; }
+        if (IsForbiddenStick(t.Stick)) { SetStatus(false, "目標的 VMBStick「" + t.Stick + "」禁止使用 (VE、V0、V1)。"); return; }
+
+        SheetData sd = SheetData.Load(null);
+        int cCode = sd.Need("VMB Code"), cStick = sd.FindStick();
+        foreach (RowItem x in new RowItem[] { s, t })
+        {
+            if (x.Row <= sd.HR || x.Row > sd.LastRow || sd.Cell(x.Row, cCode) != x.Code || sd.Cell(x.Row, cStick) != x.Stick)
+            { SetStatus(false, "資料列已變動,請按「重新讀取清單」後再選一次。"); return; }
+        }
+
+        List<string> hdrs = new List<string>(MoveHeaders);
+        int odd;
+        if (!sd.Find("ODD Date", out odd)) hdrs.Remove("ODD Date");     // 這個工作表沒有 ODD Date 欄就略過
+        for (int k = 1; k < sd.PipeCols.Count; k++) hdrs.Add(SheetData.PipeHeader + "#" + k);   // 其他的管線長度欄
+        int n = hdrs.Count;
+        int[] cols = new int[n];
+        for (int i = 0; i < n; i++) cols[i] = sd.ColOf(hdrs[i]);
+
+        object cells = Xl.Get(sd.Ws, "Cells");
+        object[] sv = new object[n];
+        string[] fmt = new string[n];
+        for (int i = 0; i < n; i++)
+        {
+            object cs = Xl.Get(cells, "Item", s.Row, cols[i]);
+            sv[i] = Xl.Get(cs, "Value2");
+            fmt[i] = Convert.ToString(Xl.Get(cs, "NumberFormat"));
+        }
+
+        // 管線長度:依新點位與機台柱位重新計算 (差值 + 12~16,取 4 的倍數)
+        string pipeNote = "";
+        if (chkRecalc.Checked && SheetData.Txt(sv[MvPipe]).Length > 0)
+        {
+            int pn, dd; char pl; bool sg;
+            if (ParsePos(SheetData.Txt(sv[MvMach]), out pn, out pl) && CodeDist(t.Code, pn, pl, true, out dd, out sg))
+            {
+                for (int i = 0; i < n; i++)
+                    if (hdrs[i].StartsWith(SheetData.PipeHeader)) sv[i] = (double)PipeLen(dd);
+            }
+            else
+                pipeNote = "(無法重新計算管線長度,已照原值移動)";
+        }
+
+        StringBuilder warn = new StringBuilder();
+        for (int i = 0; i < n; i++)
+        {
+            string tText = sd.Cell(t.Row, cols[i]);
+            string sText = SheetData.Txt(sv[i]);
+            if (i == MvSupply)
+            { if (!IsEmptySupply(tText)) warn.AppendLine("目標的 Supply Status 目前是「" + tText + "」,不是「空」。"); }
+            else if (tText.Length > 0 && tText != sText)
+                warn.AppendLine(SheetData.ShowName(hdrs[i]) + " 目前已有內容:" + tText + " → 將改為 " + (sText.Length > 0 ? sText : "(清空)"));
+        }
+
+        string msg = "要把\n  " + s.Key + "\n的資料移到\n  " + t.Key + "\n嗎?\n\n來源會被清空,Supply Status 改回「空」。";
+        if (warn.Length > 0) msg += "\n\n注意:\n" + warn.ToString();
+        if (MessageBox.Show(this, msg, "確認移動", MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes)
+        { SetStatus(false, "已取消。"); return; }
+
+        // 寫入目標
+        for (int i = 0; i < n; i++)
+        {
+            object ct = Xl.Get(cells, "Item", t.Row, cols[i]);
+            object v = sv[i];
+            string vs = v as string;
+            if (v == null || (vs != null && vs.Length == 0)) { Xl.Call(ct, "ClearContents"); continue; }
+            if (fmt[i].Length > 0 && fmt[i] != "General") Xl.Set(ct, "NumberFormat", fmt[i]);
+            if (vs != null && Regex.IsMatch(vs, @"^[\d\s/.:\-]+$")) v = "'" + vs;   // 避免文字被轉成日期或數字
+            Xl.Set(ct, "Value2", v);
+        }
+        // 清空來源
+        for (int i = 0; i < n; i++)
+        {
+            object cs = Xl.Get(cells, "Item", s.Row, cols[i]);
+            if (i == MvSupply) Xl.Set(cs, "Value2", "空");
+            else Xl.Call(cs, "ClearContents");
+        }
+
+        Xl.Call(sd.Ws, "Activate");
+        Xl.Call(Xl.App(), "Goto", Xl.Get(cells, "Item", t.Row, cStick > 0 ? cStick : cCode), true);
+        LoadUpdateRows();
+        SetStatus(true, "已把 " + s.Key + " 移到 " + t.Key + "。" + pipeNote);
+    }
+
+    // ===== 單線圖 =====
+    void BuildPdfTab(TabPage p)
+    {
+        pdfCard = new DropCard { Location = new Point(10, 10), Size = new Size(382, 72) };
+        pdfCard.Click += delegate { Run(delegate { ImportPdf(null); }); };
+        p.Controls.Add(pdfCard);
+        lblPdfInfo = new Label { Location = new Point(12, 88), Size = new Size(378, 82), ForeColor = Color.DimGray, Font = new Font("Microsoft JhengHei UI", 8.5f), Text = "尚未匯入單線圖。" };
+        p.Controls.Add(lblPdfInfo);
+        lvPdf = new ListView { Location = new Point(12, 172), Size = new Size(378, 190), View = View.Details, FullRowSelect = true, GridLines = true, HideSelection = false };
+        lvPdf.Columns.Add("氣體", 50); lvPdf.Columns.Add("管徑", 42); lvPdf.Columns.Add("氣源點", 112);
+        lvPdf.Columns.Add("壓力/流量", 80); lvPdf.Columns.Add("機台點", 62);
+        p.Controls.Add(lvPdf);
+        RoundButton clr = new RoundButton { Text = "清除單線圖", Location = new Point(12, 368), Size = new Size(120, 30) };
+        clr.Click += delegate { Run(ClearPdf); };
+        p.Controls.Add(clr);
+        p.Controls.Add(new Label
+        {
+            Text = "可直接把 PDF 拖進這個視窗匯入。匯入後會自動:\n1. 圖框的 TOOL ID 填入「自動填寫」的 Source /Tool Code,ODD 填入 ODD Date。\n2. 「篩選」頁的 VMB Area 預設為圖框的「區域/樓層」(可手動改選),並自動篩選 Supply Status 為空。\n3. 5. GAS Name 只能選「Special Gas」區域上的氣體。\n4. 選好氣體後,「自動填寫」會帶入該氣體的壓力/流量。",
+            Location = new Point(12, 404), Size = new Size(378, 118), ForeColor = Color.DimGray, Font = new Font("Microsoft JhengHei UI", 8.5f)
+        });
+    }
+
+    // 拖放 PDF:用 Windows 的 WM_DROPFILES (以系統管理員身分執行時也能接收檔案)
+    [System.Runtime.InteropServices.DllImport("shell32.dll")] static extern void DragAcceptFiles(IntPtr h, bool accept);
+    [System.Runtime.InteropServices.DllImport("shell32.dll", CharSet = CharSet.Unicode)] static extern uint DragQueryFile(IntPtr hDrop, uint i, System.Text.StringBuilder buf, uint cch);
+    [System.Runtime.InteropServices.DllImport("shell32.dll")] static extern void DragFinish(IntPtr hDrop);
+    [System.Runtime.InteropServices.DllImport("user32.dll")] static extern bool ChangeWindowMessageFilterEx(IntPtr h, uint msg, uint action, IntPtr info);
+
+    protected override void OnHandleCreated(EventArgs e)
+    {
+        base.OnHandleCreated(e);
+        try
+        {
+            foreach (uint m in new uint[] { 0x233, 0x49, 0x4A }) ChangeWindowMessageFilterEx(Handle, m, 1, IntPtr.Zero);
+            DragAcceptFiles(Handle, true);
+            AcceptDropOn(this);
+        }
+        catch (Exception) { }
+    }
+
+    class DropHook : NativeWindow
+    {
+        public Action<IntPtr> OnDrop;
+        protected override void WndProc(ref Message m)
+        {
+            if (m.Msg == 0x233) { if (OnDrop != null) OnDrop(m.WParam); return; }
+            base.WndProc(ref m);
+        }
+    }
+    List<DropHook> dropHooks = new List<DropHook>();
+    List<IntPtr> dropHandles = new List<IntPtr>();
+
+    void AcceptDropOn(Control c)
+    {
+        foreach (Control ch in c.Controls)
+        {
+            try
+            {
+                if (ch.IsHandleCreated && !dropHandles.Contains(ch.Handle))
+                {
+                    dropHandles.Add(ch.Handle);
+                    ChangeWindowMessageFilterEx(ch.Handle, 0x233, 1, IntPtr.Zero);
+                    DragAcceptFiles(ch.Handle, true);
+                    DropHook h = new DropHook(); h.OnDrop = HandleDrop; h.AssignHandle(ch.Handle); dropHooks.Add(h);
+                }
+            }
+            catch (Exception) { }
+            AcceptDropOn(ch);
+        }
+    }
+
+    void HandleDrop(IntPtr hDrop)
+    {
+        List<string> files = new List<string>();
+        try
+        {
+            uint n = DragQueryFile(hDrop, 0xFFFFFFFF, null, 0);
+            for (uint i = 0; i < n; i++)
+            {
+                System.Text.StringBuilder sb = new System.Text.StringBuilder(1024);
+                DragQueryFile(hDrop, i, sb, 1024);
+                string fn = sb.ToString();
+                if (fn.EndsWith(".pdf", StringComparison.OrdinalIgnoreCase) || fn.EndsWith(".xlsx", StringComparison.OrdinalIgnoreCase) || fn.EndsWith(".xlsm", StringComparison.OrdinalIgnoreCase)) files.Add(fn);
+            }
+        }
+        catch (Exception) { }
+        try { DragFinish(hDrop); } catch (Exception) { }
+        if (files.Count == 0) { SetStatus(false, "請拖入 PDF (單線圖) 或 xlsx (Book、表單)。"); return; }
+        BeginInvoke(new MethodInvoker(delegate
+        {
+            foreach (string ff in files)
+            {
+                string f2 = ff;
+                if (f2.EndsWith(".pdf", StringComparison.OrdinalIgnoreCase)) Run(delegate { ImportPdf(f2); });
+                else Run(delegate { ImportXlsx(f2); });
+            }
+        }));
+    }
+
+    // 所有單行輸入框 (文字框、下拉、多選) 高度一致,以下拉選單的實際高度為準
+    void UniformHeights()
+    {
+        int h = cbScada.Height;
+        RoundBox.BoxH = h;
+        foreach (TabPage tp in tabs.TabPages) UniformIn(tp, h);
+    }
+    void UniformIn(Control parent, int h)
+    {
+        foreach (Control c in parent.Controls)
+        {
+            RoundBox rb = c as RoundBox;
+            if (rb != null) rb.Relayout(h);
+            else if (c is MultiCombo) c.Height = h;
+            else if (c is Panel) UniformIn(c, h);
+        }
+    }
+
+    protected override void OnShown(EventArgs e)
+    {
+        base.OnShown(e);
+        try { UniformHeights(); } catch (Exception) { }
+        try { AcceptDropOn(this); } catch (Exception) { }
+        tabs.SelectedIndexChanged += delegate { try { AcceptDropOn(this); } catch (Exception) { } };
+    }
+
+    protected override void WndProc(ref Message m)
+    {
+        if (m.Msg == 0x233) { HandleDrop(m.WParam); return; }
+        base.WndProc(ref m);
+    }
+
+    void ImportPdf(string path)
+    {
+        if (path == null)
+        {
+            using (OpenFileDialog dlg = new OpenFileDialog { Filter = "單線圖 PDF (*.pdf)|*.pdf", Title = "選擇單線圖" })
+            {
+                if (dlg.ShowDialog(this) != DialogResult.OK) return;
+                path = dlg.FileName;
+            }
+        }
+        PdfDrawing d;
+        try { d = PdfDrawing.Load(path); }
+        catch (Exception ex) { SetStatus(false, "讀取單線圖失敗:" + ex.Message); return; }
+        pdf = d; lastFlowKey = "";
+        lvPdf.Items.Clear();
+        foreach (PdfGroup g in d.Groups)
+            lvPdf.Items.Add(new ListViewItem(new string[] { g.Gas, g.PipeSize, g.Code, g.PF + (g.PFAlt.Length > 0 ? " (另有 " + g.PFAlt + ")" : ""), g.ChamberId }));
+        pdfCard.FileName = d.FileName; pdfCard.Invalidate();
+        if (form != null) { try { RunFormCompare(); } catch (Exception) { } }
+        lblPdfInfo.Text = d.FileName + "\nTOOL ID:" + (d.Tool.Length > 0 ? d.Tool : "(讀不到)") + "    ODD:" + (d.Odd.Length > 0 ? d.Odd : "(讀不到)")
+            + "\nDEPT:" + (d.Dept.Length > 0 ? d.Dept : "(讀不到)") + "  EQ(K):" + (d.Eq.Length > 0 ? d.Eq : "(讀不到)") + "  柱位:" + (d.Pos.Length > 0 ? d.Pos : "(讀不到)")
+            + "\n區域/樓層:" + (d.AreaCode.Length > 0 ? d.AreaCode + "/" + d.Floor : "(讀不到)") + "\nSpecial Gas:" + d.Groups.Count + " 組,氣體 " + d.GasNames().Count + " 種";
+
+        // 1. 自動填寫頁
+        if (d.Tool.Length > 0) fb[1].Text = d.Tool;
+        if (d.Odd.Length > 0) fb[9].Text = d.Odd;
+        if (d.Dept.Length > 0) fb[0].Text = MapDept(d.Dept, d.AreaCode);          // DEPT = AREA/DEPT (A1/A2 用簡稱)
+        if (d.Eq.Length > 0) fb[6].Text = d.Eq;              // EQ(K) = PHASE/EQ(K)
+        if (d.Pos.Length > 0) { fb[3].Text = d.Pos; tbPos.Text = d.Pos; }   // 機台柱位 / 篩選頁 6. 柱位
+
+        // 2. 篩選頁:GAS Name 限定、VMB Area 預設、自動篩空
+        pdfGases = d.GasNames();
+        string note = "";
+        try
+        {
+            // 1. VMB Scada Status、2. Tool Location 先依單線圖設定
+            try { ReloadLists(); } catch (Exception) { }
+            string scNote = "", locNote = "";
+            if (d.AreaCode.Length > 0)
+            {
+                string bestSc = null;
+                for (int i = 1; i < cbScada.Items.Count; i++)
+                {
+                    string it = ((string)cbScada.Items[i]).Trim();
+                    if (it.Length == 0 || NaLike(it)) continue;
+                    if (d.AreaCode.StartsWith(it, StringComparison.OrdinalIgnoreCase)
+                        && (d.AreaCode.Length == it.Length || !char.IsDigit(d.AreaCode[it.Length])))
+                        if (bestSc == null || it.Length > bestSc.Length) bestSc = (string)cbScada.Items[i];
+                }
+                if (bestSc != null) cbScada.SelectedItem = bestSc; else scNote = " 找不到符合「" + d.AreaCode + "」的 VMB Scada Status,請手動選擇。";
+            }
+            string wantLoc = "";
+            foreach (PdfGroup g0 in d.Groups) if (g0.Floor.Length > 0) { wantLoc = g0.Floor; break; }
+            if (wantLoc.Length == 0 && d.Floor.Length > 1)
+            {
+                int ln; if (int.TryParse(d.Floor.Substring(1), out ln)) wantLoc = (ln % 10 == 0 ? (ln / 10).ToString() : ln.ToString()) + "F";
+            }
+            if (wantLoc.Length > 0 && cbLoc.Items.Count > 1)
+            {
+                string bestLoc = null;
+                for (int i = 1; i < cbLoc.Items.Count; i++)
+                    if (string.Equals(((string)cbLoc.Items[i]).Trim(), wantLoc, StringComparison.OrdinalIgnoreCase)) { bestLoc = (string)cbLoc.Items[i]; break; }
+                if (bestLoc != null) cbLoc.SelectedItem = bestLoc; else locNote = " 找不到 Tool Location「" + wantLoc + "」,請手動選擇。";
+            }
+            note += scNote + locNote;
+
+            FilterStage1();
+            if (stage1Done)
+            {
+                // 3. VMB Area:先比對區域,再用樓層縮小 (樓層對不上就保留該區域全部)
+                List<string> match = new List<string>();
+                if (d.AreaCode.Length > 0)
+                {
+                    List<string> byArea = new List<string>();
+                    foreach (string it in mcArea.Items)
+                    {
+                        string tok = it.Trim().Split(new char[] { ' ' })[0];
+                        if (string.Equals(tok, d.AreaCode, StringComparison.OrdinalIgnoreCase)) byArea.Add(it);
+                    }
+                    if (byArea.Count == 0)
+                        foreach (string it in mcArea.Items)
+                        {
+                            string tok = it.Trim().Split(new char[] { ' ' })[0];
+                            if (tok.Length > 0 && d.AreaCode.StartsWith(tok + "-", StringComparison.OrdinalIgnoreCase)) byArea.Add(it);
+                        }
+                    if (d.Floor.Length > 0)
+                        foreach (string it in byArea)
+                            if (Regex.IsMatch(it, "(?<!\\d)" + Regex.Escape(d.Floor) + @"(?!\d)", RegexOptions.IgnoreCase)) match.Add(it);
+                    if (match.Count == 0) match = byArea;
+                }
+                mcArea.SetSelected(match);
+                UpdateGasList();
+                if (match.Count == 0) note += " 找不到符合「" + d.AreaCode + "/" + d.Floor + "」的 VMB Area,請手動選擇。";
+                List<string> missing = new List<string>();
+                foreach (string gname in pdfGases)
+                {
+                    bool has = false;
+                    foreach (string[] r in avail)
+                        if (Eq(r[3], gname) && (match.Count == 0 || InList(match, r[2]))) { has = true; break; }
+                    if (!has) missing.Add(gname);
+                }
+                if (missing.Count > 0) note += " 這些氣體在 Book 沒有空位:" + string.Join("、", missing.ToArray()) + "。";
+            }
+        }
+        catch (Exception ex) { note = " (Excel 篩選未執行:" + Xl.Msg(ex) + ")"; }
+        tabs.SelectedIndex = 1;
+        SetStatus(true, "已匯入單線圖:TOOL ID " + d.Tool + "、ODD " + d.Odd + "、" + d.AreaCode + "/" + d.Floor + ",氣體 " + pdfGases.Count + " 種。已篩選 Supply Status 為空。" + note);
+        try { ApplyPdfFlow(false); } catch (Exception) { }
+    }
+
+    // AREA/DEPT → DEPT:A1/A2 用簡稱 (DF/CVD/DE),其他區域去掉「F16」只留部門名稱
+    static string MapDept(string dept, string area)
+    {
+        string t = Regex.Replace(dept.Trim(), @"^F\d+N?\s+", "", RegexOptions.IgnoreCase).Trim().ToUpper();
+        if (t.IndexOf("WET", StringComparison.Ordinal) >= 0) return "WET";      // WET PROCESS 一律簡稱 WET
+        bool a12 = Regex.IsMatch(area ?? "", @"^A[12](?!\d)", RegexOptions.IgnoreCase);
+        if (a12)
+        {
+            if (t.IndexOf("DIFFUSION", StringComparison.Ordinal) >= 0) return "DF";
+            if (t.IndexOf("DRY ETCH", StringComparison.Ordinal) >= 0) return "DE";
+            if (t.IndexOf("CVD", StringComparison.Ordinal) >= 0) return "CVD";
+        }
+        return t;
+    }
+
+    static bool NaLike(string t) { return string.Equals(t.Trim(), "NA", StringComparison.OrdinalIgnoreCase); }
+
+    void ClearPdf()
+    {
+        pdf = null; pdfGases = null; lastFlowKey = "";
+        lvPdf.Items.Clear();
+        lblPdfInfo.Text = "尚未匯入單線圖。";
+        pdfCard.FileName = ""; pdfCard.Invalidate();
+        if (stage1Done) UpdateGasList();
+        SetStatus(true, "已清除單線圖,GAS Name 恢復為全部可選。");
+    }
+
+    // 依「篩選」頁選的氣體,把單線圖上的壓力/流量帶入「自動填寫」
+    void ApplyPdfFlow(bool force)
+    {
+        if (pdf == null || fcGas == null) return;
+        string gv = fcGas.Value;
+        if (gv == null) return;
+        string gas = gv.Split(new char[] { '\u0001' })[0];
+        List<PdfGroup> gs = new List<PdfGroup>();
+        foreach (PdfGroup g in pdf.Groups) if (Eq(g.Gas, gas)) gs.Add(g);
+        if (gs.Count == 0) return;
+        PdfGroup pick = gs[0];
+        string stk = cbStick != null ? cbStick.Text : "";
+        foreach (PdfGroup g in gs) if (stk.Length > 0 && stk.IndexOf(g.Code, StringComparison.OrdinalIgnoreCase) >= 0) { pick = g; break; }
+        string key = gas + "|" + pick.Code;
+        if (!force && key == lastFlowKey) return;
+        lastFlowKey = key;
+        if (pick.Pressure.Length == 0) return;
+        fb[4].Text = pick.Pressure;
+        fb[5].Text = pick.Flow;
+        if (pick.Chamber.Length > 0) fb[2].Text = pick.Chamber;
+        SetStatus(true, "單線圖 " + pick.Gas + " " + pick.PipeSize + ":壓力 " + pick.Pressure + " / 流量 " + pick.Flow
+            + "(已帶入自動填寫)" + (gs.Count > 1 ? "。此氣體在圖上有 " + gs.Count + " 組 (不同管徑),目前用 " + pick.PipeSize + " 這組。" : ""));
+    }
+
+    // ===== 機台點位資訊 =====
+    static readonly string[] PtsFieldHeaders = { "Source /Tool Code", "CLOM" };
+    static readonly string[] PtsFieldNames = { "機台名稱", "機台簡碼" };
+    static readonly string[] PtsCues = { "KOXDL12300", "機台簡碼 (CLOM / Micap_id)" };
+
+    // 多台輸入的分隔:逗號、頓號、分號、換行。splitSpace = true 時,空白也當作分隔。
+    static List<string> SplitTerms(string text, bool splitSpace)
+    {
+        List<string> list = new List<string>();
+        string pat = splitSpace ? @"[\s,，、;；]+" : @"[\r\n,，、;；]+";
+        foreach (string t in Regex.Split(text, pat))
+        {
+            string x = t.Trim();
+            if (x.Length > 0 && !InList(list, x)) list.Add(x);
+        }
+        return list;
+    }
+
+    // 空白一律視為一個空格再比對 (SCOUT  DX 與 SCOUT DX 視為相同)
+    static string Sq(string s) { return Regex.Replace(s, @"\s+", " ").Trim(); }
+
+    static void MatchTerms(SheetData sd, int cField, List<string> terms, bool exact,
+        out List<int> hitRows, out List<int> hitTerm, out int[] termCount, out List<string> vals)
+    {
+        hitRows = new List<int>();
+        hitTerm = new List<int>();
+        termCount = new int[terms.Count];
+        vals = new List<string>();      // 實際符合的儲存格內容 (不重複)
+        List<string> sq = new List<string>();
+        foreach (string t in terms) sq.Add(Sq(t));
+        for (int r = sd.HR + 1; r <= sd.LastRow; r++)
+        {
+            string v = sd.Cell(r, cField);
+            if (v.Length == 0) continue;
+            string vq = Sq(v);
+            int ti = -1;
+            for (int k = 0; k < sq.Count; k++)
+            {
+                bool m = exact ? Eq(vq, sq[k]) : vq.IndexOf(sq[k], StringComparison.OrdinalIgnoreCase) >= 0;
+                if (m) { ti = k; break; }
+            }
+            if (ti < 0) continue;
+            hitRows.Add(r); hitTerm.Add(ti); termCount[ti]++;
+            if (!InList(vals, v)) vals.Add(v);
+        }
+    }
+
+    void BuildPointsTab(TabPage p)
+    {
+        p.Controls.Add(L("篩選欄位", 12, 8));
+        cbField = new RoundCombo { Location = new Point(12, 30), Size = new Size(256, 28), DropDownStyle = ComboBoxStyle.DropDownList };
+        cbField.Items.AddRange(new object[] { "機台名稱 (Source /Tool Code、EQ Name)", "機台簡碼 / 別名 (CLOM、Micap_id)" });
+        cbField.SelectedIndex = 0;
+        p.Controls.Add(cbField);
+        chkExact = new CheckBox { Text = "完全符合", Checked = true, Location = new Point(280, 34), AutoSize = true };
+        p.Controls.Add(chkExact);
+
+        p.Controls.Add(L("輸入值 (可多台:用逗號或換行分隔)", 12, 66));
+        tbToolQ = new TextBox { Location = new Point(12, 90), Size = new Size(378, 58), Multiline = true, ScrollBars = ScrollBars.Vertical, AcceptsReturn = true };
+        p.Controls.Add(tbToolQ);
+        tbToolQ.KeyDown += delegate (object s, KeyEventArgs e)
+        { if (e.KeyCode == Keys.Enter && e.Control) { e.SuppressKeyPress = true; Run(RunPointsFilter); } };
+        cbField.SelectedIndexChanged += delegate
+        {
+            string tool = fb[1].Text.Trim();
+            if (cbField.SelectedIndex == 0 && tool.Length > 0 && (tbToolQ.Text.Length == 0 || tbToolQ.Text == autoTool))
+            { tbToolQ.Text = tool; autoTool = tool; }
+        };
+
+        Button go = new RoundButton { Text = "執行篩選", Location = new Point(12, 158), Size = new Size(120, 34) };
+        Button clr = new RoundButton { Text = "清除篩選", Location = new Point(140, 158), Size = new Size(120, 34) };
+        go.Click += delegate { Run(RunPointsFilter); };
+        clr.Click += delegate { Run(ClearPoints); };
+        p.Controls.Add(go); p.Controls.Add(clr);
+        p.Controls.Add(new Label { Text = "Ctrl+Enter 也可執行", Location = new Point(268, 168), AutoSize = true, ForeColor = Color.DimGray, Font = new Font("Microsoft JhengHei UI", 8.5f) });
+
+        lblPts = new Label { Location = new Point(12, 202), Size = new Size(378, 22), ForeColor = Color.DimGray };
+        p.Controls.Add(lblPts);
+
+        lvPts = new ListView
+        {
+            Location = new Point(12, 226), Size = new Size(378, 182), View = View.Details,
+            FullRowSelect = true, GridLines = true, MultiSelect = true, HideSelection = false
+        };
+        lvPts.Columns.Add("機台 / 簡碼", 90);
+        lvPts.Columns.Add("GAS Name", 76);
+        lvPts.Columns.Add("氣源點 (VMB Code-VMBStick,可複製)", 180);
+        lvPts.DoubleClick += delegate { Run(delegate { CopyPts(false); }); };
+        lvPts.KeyDown += delegate (object s, KeyEventArgs e)
+        { if (e.Control && e.KeyCode == Keys.C) { e.SuppressKeyPress = true; Run(delegate { CopyPts(false); }); } };
+        p.Controls.Add(lvPts);
+
+        Button c1 = new RoundButton { Text = "複製選取", Location = new Point(12, 416), Size = new Size(120, 34) };
+        Button c2 = new RoundButton { Text = "複製全部", Location = new Point(140, 416), Size = new Size(120, 34) };
+        c1.Click += delegate { Run(delegate { CopyPts(false); }); };
+        c2.Click += delegate { Run(delegate { CopyPts(true); }); };
+        p.Controls.Add(c1); p.Controls.Add(c2);
+        p.Controls.Add(new Label
+        {
+            Text = "雙擊或 Ctrl+C 複製",
+            Location = new Point(268, 424), AutoSize = true, ForeColor = Color.DimGray, Font = new Font("Microsoft JhengHei UI", 8.5f)
+        });
+    }
+
+
+    // ===== 表單對比 =====
+    SgForm form;
+    BookFile bookFile;
+    DropCard bookCard;
+    List<CmpRow> cmp = new List<CmpRow>();
+    DropCard formCard;
+    Label lblFormInfo, lblFormDetail;
+    ListView lvForm;
+
+    void BuildFormTab(TabPage p)
+    {
+        bookCard = new DropCard { Location = new Point(12, 10), Size = new Size(206, 72), Title = "拖入 Book xlsx", Hint = "TAKE OFF BOOK", Badge = "BOOK", DoneHint = "已讀取,可再拖入更換" };
+        bookCard.Click += delegate { Run(delegate { ImportBook(null); }); };
+        p.Controls.Add(bookCard);
+        formCard = new DropCard { Location = new Point(230, 10), Size = new Size(206, 72), Title = "拖入表單 xlsx", Hint = "客戶表單 (SG 分頁)", Badge = "XLS", DoneHint = "已讀取,可再拖入更換" };
+        formCard.Click += delegate { Run(delegate { ImportForm(null); }); };
+        p.Controls.Add(formCard);
+        lblFormInfo = new Label { Location = new Point(12, 88), Size = new Size(424, 48), ForeColor = Color.DimGray, Font = new Font("Microsoft JhengHei UI", 8.5f), Text = "左邊拖入 Book,右邊拖入表單 (也可以一次拖兩個檔);單線圖 PDF 在「單線圖」頁匯入。" };
+        p.Controls.Add(lblFormInfo);
+        lvForm = new ListView { Location = new Point(12, 140), Size = new Size(424, 188), View = View.Details, FullRowSelect = true, HideSelection = false, MultiSelect = true };
+        lvForm.Columns.Add("狀態", 62); lvForm.Columns.Add("TPOC", 78); lvForm.Columns.Add("氣體", 62);
+        lvForm.Columns.Add("Take_Off_No", 112); lvForm.Columns.Add("壓力/流量", 81);
+        lvForm.SelectedIndexChanged += delegate { ShowFormDetail(); };
+        p.Controls.Add(lvForm);
+        lblFormDetail = new Label { Location = new Point(12, 332), Size = new Size(424, 92), ForeColor = Color.DimGray, Font = new Font("Microsoft JhengHei UI", 8.5f), Text = "選一列可看詳細對比。" };
+        p.Controls.Add(lblFormDetail);
+        Button wr = new RoundButton { Text = "寫入表單", Location = new Point(12, 428), Size = new Size(130, 34) };
+        wr.Click += delegate { Run(WriteFormToExcel); };
+        Button re = new RoundButton { Text = "重新比對", Location = new Point(150, 428), Size = new Size(110, 34) };
+        re.Click += delegate { Run(RunFormCompare); };
+        Button cl = new RoundButton { Text = "全部清除", Location = new Point(268, 428), Size = new Size(110, 34) };
+        cl.Click += delegate { form = null; bookFile = null; cmp.Clear(); lvForm.Items.Clear(); formCard.FileName = ""; formCard.Invalidate(); bookCard.FileName = ""; bookCard.Invalidate(); lblFormInfo.Text = "左邊拖入 Book,右邊拖入表單。"; lblFormDetail.Text = ""; };
+        p.Controls.Add(wr); p.Controls.Add(re); p.Controls.Add(cl);
+        p.Controls.Add(new Label
+        {
+            Text = "表單 Gas_Category 對 Book 的 GAS Name,再用 Tool Chamber / Tool Pressure / Tool Max Flow 對表單與單線圖紅框 (TPOC);把 Book 那一列的 VMB Code-VMBStick 寫進表單的 Take_Off_No。有選取列就只寫選取的。",
+            Location = new Point(12, 470), Size = new Size(424, 64), ForeColor = Color.DimGray, Font = new Font("Microsoft JhengHei UI", 8.5f)
+        });
+    }
+
+    static string K(string s) { return Regex.Replace(s ?? "", "[^A-Za-z0-9]", "").ToUpperInvariant(); }
+
+    void ImportForm(string path)
+    {
+        if (path == null)
+        {
+            using (OpenFileDialog dlg = new OpenFileDialog { Filter = "客戶表單 (*.xlsx;*.xlsm)|*.xlsx;*.xlsm", Title = "選擇表單" })
+            {
+                if (dlg.ShowDialog(this) != DialogResult.OK) return;
+                path = dlg.FileName;
+            }
+        }
+        SgForm f;
+        try { f = SgForm.Load(path); }
+        catch (Exception ex) { SetStatus(false, "讀取表單失敗:" + ex.Message); return; }
+        form = f;
+        formCard.FileName = f.FileName; formCard.Invalidate();
+        tabs.SelectedIndex = 5;
+        RunFormCompare();
+    }
+
+    void ImportBook(string path)
+    {
+        if (path == null)
+        {
+            using (OpenFileDialog dlg = new OpenFileDialog { Filter = "Book (*.xlsx;*.xlsm)|*.xlsx;*.xlsm", Title = "選擇 TAKE OFF BOOK" })
+            {
+                if (dlg.ShowDialog(this) != DialogResult.OK) return;
+                path = dlg.FileName;
+            }
+        }
+        SetStatus(true, "讀取 Book 中,請稍候…");
+        Application.DoEvents();
+        BookFile b;
+        try { b = BookFile.Load(path); }
+        catch (Exception ex) { SetStatus(false, "讀取 Book 失敗:" + ex.Message); return; }
+        bookFile = b;
+        bookCard.FileName = b.FileName; bookCard.Invalidate();
+        tabs.SelectedIndex = 5;
+        if (form != null) RunFormCompare();
+        else SetStatus(true, "已讀取 Book「" + b.Sheet + "」" + b.Rows.Count + " 個點位。請再拖入表單。");
+    }
+
+    // 拖入的 xlsx:有 SG、BG 分頁的是表單,其餘當作 Book
+    void ImportXlsx(string path)
+    {
+        bool isForm;
+        try { isForm = BookFile.LooksLikeForm(path); }
+        catch (Exception ex) { SetStatus(false, "讀取檔案失敗:" + ex.Message); return; }
+        if (isForm) ImportForm(path); else ImportBook(path);
+    }
+
+    static bool GasEq(string a, string b)
+    {
+        string ka = K(PdfDrawing.GasAlias(a)), kb = K(PdfDrawing.GasAlias(b));
+        if (ka.Length == 0 || kb.Length == 0) return false;
+        return ka == kb || (ka.Length >= 2 && kb.Length >= 2 && (ka.Contains(kb) || kb.Contains(ka)));
+    }
+
+    static bool NumNear(double a, double b)
+    {
+        if (double.IsNaN(a) || double.IsNaN(b)) return true;
+        return Math.Abs(a - b) <= Math.Max(0.02, Math.Abs(b) * 0.02);
+    }
+
+    static double ParseD(string s)
+    { double v; return double.TryParse((s ?? "").Trim(), NumberStyles.Float, CultureInfo.InvariantCulture, out v) ? v : double.NaN; }
+
+    void RunFormCompare()
+    {
+        if (form == null) return;
+        cmp.Clear();
+        lvForm.Items.Clear();
+        string tool = form.Tool.Length > 0 ? form.Tool : (pdf != null ? pdf.Tool : "");
+
+        // Book 裡這台機台的點位:Source /Tool Code = 機台;表單的 Gas_Category 對 GAS Name
+        List<BookRow> book = new List<BookRow>();
+        string bookNote = "";
+        if (bookFile == null) bookNote = "(尚未拖入 Book)";
+        else
+        {
+            foreach (BookRow br in bookFile.Rows) if (tool.Length > 0 && K(br.Tool) == K(tool)) book.Add(br);
+            if (book.Count == 0) bookNote = "(Book 裡沒有機台「" + tool + "」的點位)";
+        }
+        HashSet<int> usedBook = new HashSet<int>();
+
+        List<PdfGroup> groups = pdf != null ? pdf.Groups : new List<PdfGroup>();
+        List<PdfGroup> used = new List<PdfGroup>();
+        foreach (FormRow f in form.Rows)
+        {
+            CmpRow c = new CmpRow(); c.F = f;
+            PdfGroup g = null;
+            string tk = K(f.TpocShort);
+            if (tk.Length > 0)
+                foreach (PdfGroup x in groups) if (!used.Contains(x) && K(x.ChamberId).Length > 0 && K(x.ChamberId).Contains(tk)) { g = x; break; }
+            bool byGas = false;
+            if (g == null)
+            {
+                bool tpocExists = false;
+                foreach (PdfGroup x in groups) if (tk.Length > 0 && K(x.ChamberId).Contains(tk)) tpocExists = true;
+                if (!tpocExists)
+                    foreach (PdfGroup x in groups) if (!used.Contains(x) && GasEq(x.Gas, f.Gas)) { g = x; byGas = true; break; }
+            }
+            c.G = g;
+
+            // Take_Off_No:Book 裡同機台、GAS Name 相同的點位;有好幾筆時,用 Tool Chamber / 壓力 / 流量 對表單挑最像的;沒有就用單線圖上的氣源點代碼
+            int pick = -1, bestScore = -1;
+            for (int pass = 0; pass < 2 && pick < 0; pass++)
+                for (int i = 0; i < book.Count; i++)
+                {
+                    if (usedBook.Contains(i)) continue;
+                    bool same = pass == 0 ? K(PdfDrawing.GasAlias(book[i].Gas)) == K(PdfDrawing.GasAlias(f.Gas)) : GasEq(book[i].Gas, f.Gas);
+                    if (!same) continue;
+                    int sc = 0;
+                    if (!double.IsNaN(f.P) && book[i].Pressure.Length > 0 && NumNear(f.P, ParseD(book[i].Pressure))) sc += 2;
+                    if (!double.IsNaN(f.F) && book[i].Flow.Length > 0 && NumNear(f.F, ParseD(book[i].Flow))) sc += 2;
+                    string bc = K(book[i].Chamber), fc = K(g != null && g.Chamber.Length > 0 ? g.Chamber : f.Component);
+                    if (bc.Length > 0 && fc.Length > 0 && (bc.Contains(fc) || fc.Contains(bc))) sc += 1;
+                    if (sc > bestScore) { bestScore = sc; pick = i; }
+                }
+            string takeSrc = "";
+            BookRow pickRow = null;
+            if (pick >= 0) { usedBook.Add(pick); pickRow = book[pick]; c.TakeNew = pickRow.Combined; takeSrc = "Book 第 " + pickRow.Row + " 列"; }
+            else if (g != null && g.Code.Length > 0) { c.TakeNew = g.Code; takeSrc = "單線圖氣源點"; }
+
+            StringBuilder d = new StringBuilder();
+            d.AppendLine("TPOC " + f.TpocShort + "    氣體 表單:" + f.Gas + (g != null ? " / 圖:" + g.Gas : ""));
+            bool diagOk = true;
+            if (pdf == null) { c.Status = "缺圖"; diagOk = false; d.AppendLine("尚未匯入單線圖 PDF,無法對比紅框位置。"); }
+            else if (g == null) { c.Status = "圖上無"; diagOk = false; d.AppendLine("單線圖上找不到這個 TPOC (紅框位置) / 氣體。"); }
+            else
+            {
+                used.Add(g);
+                string chF = (f.Component + (f.Unit.Length > 0 ? " " + f.Unit : "")).Trim();
+                bool gasOk = GasEq(f.Gas, g.Gas);
+                bool pOk = NumNear(f.P, ParseD(g.Pressure)), fOk = NumNear(f.F, ParseD(g.Flow));
+                string cf = K(f.Component), cg = K(g.Chamber);
+                bool chOk = cg.Length == 0 || cf.Length == 0 || cg.Contains(cf) || cf.Contains(cg);
+                if (byGas) d.AppendLine("(單線圖上沒有這個 TPOC,改依氣體對應)");
+                d.AppendLine("Chamber 表單:" + chF + " / 圖:" + (g.Chamber.Length > 0 ? g.Chamber : "(無)") + (chOk ? "" : "  ← 不同"));
+                d.AppendLine("壓力 表單:" + f.Pressure + " / 圖:" + g.Pressure + " kg/cm2" + (pOk ? "" : "  ← 不同"));
+                d.AppendLine("流量 表單:" + f.Flow + " / 圖:" + g.Flow + " LPM" + (fOk ? "" : "  ← 不同"));
+                c.Status = !gasOk ? "氣體不同" : (!pOk || !fOk) ? "數值不同" : !chOk ? "腔體" : "相符";
+            }
+            if (pickRow != null)
+            {
+                bool bp = pickRow.Pressure.Length == 0 || NumNear(f.P, ParseD(pickRow.Pressure)), bfl = pickRow.Flow.Length == 0 || NumNear(f.F, ParseD(pickRow.Flow));
+                d.AppendLine("Book 填入資料:Tool Chamber " + (pickRow.Chamber.Length > 0 ? pickRow.Chamber : "(空)") + " / 壓力 " + (pickRow.Pressure.Length > 0 ? pickRow.Pressure : "(空)") + (bp ? "" : " ← 與表單不同")
+                    + " / 流量 " + (pickRow.Flow.Length > 0 ? pickRow.Flow : "(空)") + (bfl ? "" : " ← 與表單不同"));
+            }
+            if (c.TakeNew.Length > 0)
+                d.AppendLine("Take_Off_No:" + (f.TakeOff.Length > 0 ? "現有 " + f.TakeOff + " → " : "") + "將寫入 " + c.TakeNew + "(" + takeSrc + ")");
+            else
+            {
+                d.AppendLine("Take_Off_No:找不到可寫入的點位 " + bookNote + (bookFile != null && book.Count > 0 ? "(Book 裡這台機台沒有 " + f.Gas + " 的點位)" : "") + (g != null && g.Code.Length == 0 ? "(單線圖上這條是待排點,沒有氣源點代碼;請先在 Book 排好 " + f.Gas + " 的點位並填上機台)" : ""));
+                if (diagOk) c.Status = "點位無";
+            }
+            c.Writable = c.TakeNew.Length > 0;
+            c.Detail = d.ToString().Trim();
+            cmp.Add(c);
+        }
+        foreach (PdfGroup x in groups)
+            if (!used.Contains(x))
+            {
+                CmpRow c = new CmpRow(); c.G = x; c.Status = "表單無";
+                c.Detail = "單線圖有、表單沒有:" + x.Gas + " " + x.ChamberId + "  壓力 " + x.Pressure + " / 流量 " + x.Flow;
+                cmp.Add(c);
+            }
+        int ok = 0, bad = 0, wr = 0;
+        foreach (CmpRow c in cmp)
+        {
+            string tp = c.F != null ? c.F.TpocShort : c.G.ChamberId;
+            string gas = c.F != null ? c.F.Gas : c.G.Gas;
+            string pf;
+            if (c.F != null && c.G != null)
+            {
+                string pr = NumNear(c.F.P, ParseD(c.G.Pressure)) ? c.F.Pressure : c.F.Pressure + "→" + c.G.Pressure;
+                string fl = NumNear(c.F.F, ParseD(c.G.Flow)) ? c.F.Flow : c.F.Flow + "→" + c.G.Flow;
+                pf = pr + "/" + fl;
+            }
+            else pf = c.G != null ? c.G.PF : c.F.Pressure + "/" + c.F.Flow;
+            string take = c.TakeNew.Length > 0 ? c.TakeNew : (c.F != null ? "—" : "");
+            ListViewItem it = new ListViewItem(new string[] { c.Status, tp, gas, take, pf });
+            it.ForeColor = c.Status == "相符" ? Ui.Teal : (c.Status == "腔體" || c.Status == "點位無") ? Color.FromArgb(0xB0, 0x7A, 0x20) : Ui.Err;
+            it.Tag = c;
+            lvForm.Items.Add(it);
+            if (c.Status == "相符" || c.Status == "腔體") ok++; else bad++;
+            if (c.Writable) wr++;
+        }
+        string info = form.FileName + "\n機台:" + (form.Tool.Length > 0 ? form.Tool : "(讀不到)") + (pdf != null && pdf.Tool.Length > 0 ? "    單線圖:" + pdf.Tool : "")
+            + (bookFile != null ? "\nBook:" + bookFile.FileName + " (" + bookFile.Rows.Count + " 點位,此機台 " + book.Count + " 個)" : "\nBook:尚未拖入")
+            + "\n表單 SG " + form.Rows.Count + " 筆,單線圖 " + groups.Count + " 組;一致 " + ok + "、有差異 " + bad + ";可寫入 Take_Off_No " + wr + " 筆";
+        if (pdf != null && form.Tool.Length > 0 && pdf.Tool.Length > 0 && K(form.Tool) != K(pdf.Tool)) info += "\n注意:表單機台和單線圖機台不同!";
+        lblFormInfo.Text = info;
+        lblFormDetail.Text = "選一列可看詳細對比。";
+        SetStatus(bad == 0 && pdf != null, pdf == null ? "已讀取表單 SG " + form.Rows.Count + " 筆;請再匯入單線圖 PDF 才能對比。" : "對比完成:一致 " + ok + "、有差異 " + bad + ",可寫入 " + wr + " 筆。" + (bookNote.Length > 0 ? bookNote : ""));
+    }
+
+    void ShowFormDetail()
+    {
+        if (lvForm.SelectedItems.Count == 0) { lblFormDetail.Text = "選一列可看詳細對比。"; return; }
+        CmpRow c = lvForm.SelectedItems[0].Tag as CmpRow;
+        lblFormDetail.Text = c != null ? c.Detail : "";
+    }
+
+    void WriteFormToExcel()
+    {
+        if (form == null) { SetStatus(false, "請先匯入表單。"); return; }
+        List<CmpRow> todo = new List<CmpRow>();
+        if (lvForm.SelectedItems.Count > 0)
+        { foreach (ListViewItem it in lvForm.SelectedItems) { CmpRow c = it.Tag as CmpRow; if (c != null && c.Writable) todo.Add(c); } }
+        else foreach (CmpRow c in cmp) if (c.Writable) todo.Add(c);
+        if (todo.Count == 0)
+        {
+            Dictionary<string, int> cnt = new Dictionary<string, int>();
+            foreach (CmpRow c in cmp) { int v; cnt.TryGetValue(c.Status, out v); cnt[c.Status] = v + 1; }
+            StringBuilder sb = new StringBuilder();
+            foreach (KeyValuePair<string, int> kv in cnt) sb.Append(kv.Key + " " + kv.Value + " 筆  ");
+            string why = pdf == null ? "尚未匯入單線圖 PDF,請先到「單線圖」頁匯入。" : sb.ToString().Trim() + "。";
+            SetStatus(false, "沒有可寫入的列 (Book 裡要有這台機台、同氣體的點位)。目前:" + why
+                + (lvForm.SelectedItems.Count > 0 ? "你選的那列不可寫,請選別列或取消選取。" : ""));
+            StringBuilder mb = new StringBuilder("沒有可以寫入 Take_Off_No 的列。\n\n" + why + "\n");
+            int shown = 0;
+            foreach (CmpRow c in cmp) { if (shown++ >= 8) break; mb.AppendLine((c.F != null ? c.F.TpocShort + " " + c.F.Gas : c.G.ChamberId + " " + c.G.Gas) + " → " + c.Status); }
+            mb.AppendLine("\n狀態是「圖上無」代表單線圖上找不到同 TPOC 也找不到同氣體;請確認單線圖和表單是同一台機台。");
+            MessageBox.Show(this, mb.ToString(), "無法寫入", MessageBoxButtons.OK, MessageBoxIcon.Information);
+            return;
+        }
+
+        Dictionary<int, string> vals = new Dictionary<int, string>();
+        StringBuilder warn = new StringBuilder();
+        foreach (CmpRow c in todo)
+        {
+            vals[c.F.Row] = c.TakeNew;
+            if (c.F.TakeOff.Length > 0 && K(c.F.TakeOff) != K(c.TakeNew) && warn.Length < 800)
+                warn.AppendLine("第 " + c.F.Row + " 列 " + c.F.TpocShort + ":" + c.F.TakeOff + " → " + c.TakeNew);
+        }
+        string msg = "將把單線圖的氣源點寫進表單「" + form.FileName + "」SG 分頁的 Take_Off_No 欄,共 " + vals.Count + " 列。"
+            + (warn.Length > 0 ? "\n\n以下列原本已有不同內容,會被覆蓋:\n" + warn : "")
+            + "\n\n會直接覆蓋原本的表單檔案 (不另存備份),無法復原。是否繼續?";
+        if (MessageBox.Show(this, msg, "確認", MessageBoxButtons.YesNo, warn.Length > 0 ? MessageBoxIcon.Warning : MessageBoxIcon.Question) != DialogResult.Yes)
+        { SetStatus(false, "已取消。"); return; }
+
+        // 表單若已在 Excel 開著,直接寫進去 (不存檔,請自行存檔);否則改檔案
+        int written = 0; bool viaExcel = false;
+        try
+        {
+            object app = Xl.App();
+            object wbs = Xl.Get(app, "Workbooks");
+            int n = Xl.Int(Xl.Get(wbs, "Count"));
+            for (int i = 1; i <= n && !viaExcel; i++)
+            {
+                object wb = Xl.Get(wbs, "Item", i);
+                string fn = Convert.ToString(Xl.Get(wb, "FullName"));
+                if (K(fn) != K(form.Path) && K(Convert.ToString(Xl.Get(wb, "Name"))) != K(form.FileName)) continue;
+                object ws = Xl.Get(Xl.Get(wb, "Worksheets"), "Item", "SG");
+                object cells = Xl.Get(ws, "Cells");
+                foreach (KeyValuePair<int, string> kv in vals)
+                { Xl.Set(Xl.Get(cells, "Item", kv.Key, form.TakeCol), "Value2", kv.Value); written++; }
+                Xl.Method(wb, "Save");
+                viaExcel = true;
+            }
+        }
+        catch (Exception ex)
+        {
+            if (written > 0) { SetStatus(false, "寫入到一半失敗:" + Xl.Msg(ex) + "(已寫 " + written + " 列)"); return; }
+        }
+        if (!viaExcel)
+        {
+            try { SgForm.WriteCells(form.Path, "SG", form.TakeCol, vals); }
+            catch (Exception ex) { SetStatus(false, "寫入表單失敗:" + ex.Message + "(檔案若被其他程式鎖住,請先關閉再試)"); return; }
+        }
+        foreach (CmpRow c in todo) c.F.TakeOff = c.TakeNew;
+        RunFormCompare();
+        SetStatus(true, "已寫入 " + vals.Count + " 列的 Take_Off_No"
+            + (viaExcel ? ",已在 Excel 儲存,覆蓋原檔。" : ",已直接覆蓋原檔。"));
+    }
+
+    // 多台同時篩選:輸入多個機台名稱 (或簡碼/別名),符合任一個就列出,清單依輸入順序排列
+    void RunPointsFilter()
+    {
+        string raw = tbToolQ.Text;
+        List<string> terms = SplitTerms(raw, false);
+        if (terms.Count == 0) { SetStatus(false, "請輸入要篩選的值 (可輸入多台)。"); return; }
+        int fi = cbField.SelectedIndex;
+        bool exact = chkExact.Checked;
+
+        SheetData sd = SheetData.Load(null);
+        if (sd.LastRow <= sd.HR) { SetStatus(false, "標題列下方沒有資料。"); return; }
+        int cField = sd.Need(PtsFieldHeaders[fi]);
+        int cCode = sd.Need("VMB Code"), cStick = sd.FindStick();
+        int cGas; bool hasGas = sd.Find("GAS Name", out cGas);
+
+        // 找出符合的列;記下每一列對應的是第幾個輸入值。
+        // 機台名稱本身有空白 (例如 SCOUT DX) 時整串當成一個名稱;一個都找不到時,才改以空白分隔成多台再找一次
+        List<int> hitRows, hitTerm; int[] termCount; List<string> vals;
+        MatchTerms(sd, cField, terms, exact, out hitRows, out hitTerm, out termCount, out vals);
+        if (hitRows.Count == 0)
+        {
+            List<string> alt = SplitTerms(raw, true);
+            if (alt.Count > terms.Count)
+            {
+                terms = alt;
+                MatchTerms(sd, cField, terms, exact, out hitRows, out hitTerm, out termCount, out vals);
+            }
+        }
+
+        // 在 Excel 套用篩選 (多個值一次篩選)
+        List<KeyValuePair<int, string>> pc = new List<KeyValuePair<int, string>>();
+        if (vals.Count == 0) pc.Add(new KeyValuePair<int, string>(cField, "=" + terms[0]));
+        else if (vals.Count == 1) pc.Add(new KeyValuePair<int, string>(cField, "=" + vals[0]));
+        else pc.Add(new KeyValuePair<int, string>(cField, string.Join("\u0001", vals.ToArray())));
+        ApplyAutoFilter(sd, pc);
+
+        // 清單:依輸入的順序排列,同一台再依列號
+        List<int> order = new List<int>();
+        for (int i = 0; i < hitRows.Count; i++) order.Add(i);
+        order.Sort(delegate (int a, int b)
+        {
+            int d = hitTerm[a].CompareTo(hitTerm[b]);
+            return d != 0 ? d : hitRows[a].CompareTo(hitRows[b]);
+        });
+        lvPts.BeginUpdate();
+        lvPts.Items.Clear();
+        foreach (int i in order)
+        {
+            int r = hitRows[i];
+            string code = sd.Cell(r, cCode), stick = sd.Cell(r, cStick);
+            string combined = stick.Length > 0 ? code + "-" + stick : code;
+            lvPts.Items.Add(new ListViewItem(new string[] { sd.Cell(r, cField), hasGas ? sd.Cell(r, cGas) : "", combined }));
+        }
+        lvPts.EndUpdate();
+
+        string name = PtsFieldNames[fi];
+        List<string> missing = new List<string>();
+        for (int k = 0; k < terms.Count; k++) if (termCount[k] == 0) missing.Add(terms[k]);
+        if (lvPts.Items.Count == 0)
+        {
+            lblPts.Text = "";
+            SetStatus(false, "已套用篩選,但找不到" + name + (exact ? " =「" : " 包含「") + string.Join("、", terms.ToArray()) + "」的資料。");
+            return;
+        }
+        int found = terms.Count - missing.Count;
+        lblPts.Text = name + " " + found + "/" + terms.Count + " 項有資料,共 " + lvPts.Items.Count + " 筆點位";
+        SetStatus(missing.Count == 0, "已篩選" + name + " " + terms.Count + " 項,共 " + lvPts.Items.Count + " 筆點位。"
+            + (missing.Count > 0 ? "找不到:" + string.Join("、", missing.ToArray()) : ""));
+    }
+
+    // 把目前輸入的機台中,Supply Status 為「預排」的列改成「供氣中」
+    void PtsToSupplying()
+    {
+        List<string> terms = SplitTerms(tbSupTools.Text, true);
+        if (terms.Count == 0) { SetStatus(false, "請先輸入要改成供氣中的機台 (可多台)。"); return; }
+        int fi = 0;
+        bool exact = true;
+        SheetData sd = SheetData.Load(null);
+        if (sd.LastRow <= sd.HR) { SetStatus(false, "標題列下方沒有資料。"); return; }
+        int cField = sd.Need(PtsFieldHeaders[fi]);
+        int cSup = sd.Need("Supply Status");
+        string supDate = tbSupDate.Text.Trim();
+        int cSupDate = 0;
+        if (supDate.Length > 0)
+        {
+            string nd = NormalizeDate(supDate);
+            if (nd == null || !Regex.IsMatch(nd, @"^\d{4}/\d{1,2}/\d{1,2}$"))
+            { SetStatus(false, "Supply Date 格式不正確,請輸入 6 碼年月日,例如 261011。"); return; }
+            supDate = nd; tbSupDate.Text = nd;
+            cSupDate = sd.Need("Supply Date");
+        }
+        List<int> hitRows, hitTerm; int[] termCount; List<string> vals;
+        MatchTerms(sd, cField, terms, exact, out hitRows, out hitTerm, out termCount, out vals);
+        if (hitRows.Count == 0) { SetStatus(false, "找不到" + PtsFieldNames[fi] + "符合的資料。"); return; }
+        List<int> rows = new List<int>();
+        foreach (int r in hitRows) if (Eq(Sq(sd.Cell(r, cSup)), Sq("預排"))) rows.Add(r);
+        if (rows.Count == 0) { SetStatus(false, "符合的 " + hitRows.Count + " 筆中,沒有 Supply Status 為「預排」的列。"); return; }
+        string msg = "將把 " + rows.Count + " 列的 Supply Status 由「預排」改成「供氣中」。\n機台:" + string.Join("、", terms.ToArray())
+            + (supDate.Length > 0 ? "\nSupply Date 填入:" + supDate : "")
+            + "\n\n此動作無法復原,建議先備份。是否繼續?";
+        if (MessageBox.Show(this, msg, "確認", MessageBoxButtons.YesNo, MessageBoxIcon.Warning) != DialogResult.Yes)
+        { SetStatus(false, "已取消。"); return; }
+        object cells = Xl.Get(sd.Ws, "Cells");
+        foreach (int r in rows)
+        {
+            WriteText(cells, r, cSup, "供氣中");
+            if (cSupDate > 0) WriteText(cells, r, cSupDate, supDate);
+        }
+        SetStatus(true, "已把 " + rows.Count + " 列的 Supply Status 由「預排」改成「供氣中」" + (cSupDate > 0 ? ",Supply Date 填入 " + supDate : "") + "。");
+    }
+
+    void ClearPoints()
+    {
+        ClearFilter();
+        lvPts.Items.Clear();
+        lblPts.Text = "";
+        SetStatus(true, "已清除篩選條件。");
+    }
+
+    void CopyPts(bool all)
+    {
+        StringBuilder sb = new StringBuilder();
+        int n = 0;
+        if (all) foreach (ListViewItem it in lvPts.Items) { sb.AppendLine(it.SubItems[2].Text); n++; }
+        else foreach (ListViewItem it in lvPts.SelectedItems) { sb.AppendLine(it.SubItems[2].Text); n++; }
+        if (n == 0) { SetStatus(false, all ? "沒有可複製的資料。" : "請先選取要複製的列。"); return; }
+        Clipboard.SetText(sb.ToString().TrimEnd(new char[] { '\r', '\n' }));
+        SetStatus(true, "已複製 " + n + " 筆。");
+    }
+
+    void SetStatus(bool ok, string t)
+    {
+        status.ForeColor = ok ? Color.FromArgb(16, 124, 16) : Color.FromArgb(209, 52, 56);
+        status.Text = t;
+        RefreshSteps();
+    }
+
+    void Run(Action a)
+    {
+        try { a(); }
+        catch (Exception e) { SetStatus(false, Xl.Msg(e)); }
+    }
+
+    // ===== 讀取資料並更新下拉選單 =====
+    void ReloadLists()
+    {
+        SheetData sd = SheetData.Load(null);
+        lastKey = SheetData.SheetKey();
+        int cScada, cLoc, cArea, cGas, cSup;
+        // 標題大小寫不拘;沒有的欄位就固定為「全部」(不篩選)
+        bool hasScada = sd.Find("VMB Scada Status", out cScada), hasLoc = sd.Find("Tool Location", out cLoc);
+        bool hasArea = sd.Find("VMB Area", out cArea), hasGas = sd.Find("GAS Name", out cGas);
+        bool hasSup = sd.Find("Supply Status", out cSup);
+
+        rebuilding = true;
+        if (hasScada) { cbScada.Enabled = true; FillFromSheet(cbScada, sd, "VMB Scada Status"); } else AllOnly(cbScada);
+        if (hasLoc) { cbLoc.Enabled = true; FillFromSheet(cbLoc, sd, "Tool Location"); } else AllOnly(cbLoc);
+        avail = new List<string[]>();
+        int cCodeR; bool hasCodeR = sd.Find("VMB Code", out cCodeR);
+        for (int r = sd.HR + 1; r <= sd.LastRow; r++)
+        {
+            if (hasCodeR && sd.Cell(r, cCodeR).Length == 0) continue;      // 沒有氣源點代碼的列 (空白列) 不算
+            if (IsForbiddenStick(sd.Cell(r, sd.FindStick()))) continue;    // 禁用的 Stick (VE、V0、V1) 不算
+            if (hasSup && !IsEmptySupply(sd.Cell(r, cSup))) continue;
+            avail.Add(new string[] {
+                hasScada ? sd.Cell(r, cScada) : "", hasLoc ? sd.Cell(r, cLoc) : "",
+                hasArea ? sd.Cell(r, cArea) : "", hasGas ? sd.Cell(r, cGas) : "" });
+        }
+        availHasArea = hasArea; availHasGas = hasGas;
+        rebuilding = false;
+        ResetStage1();
+        if (hasSup) PopulateSupply(sd);
+        SetStatus(true, "已讀取資料:標題在第 " + sd.HR + " 列,共 " + (sd.LastRow - sd.HR) + " 筆。1、2 可略過 (維持「全部」),但必須按「3. 先篩選一次」才能選 4、5。");
+    }
+
+    // 回到「尚未先篩選」狀態:4、5 鎖住,要重新按 3
+    void ResetStage1()
+    {
+        if (rebuilding) return;
+        stage1Done = false;
+        rebuilding = true;
+        if (mcArea != null) mcArea.Reset("(請先按 3. 篩選)");
+        if (fcGas != null) fcGas.Reset("(請先按 3. 篩選)");
+        rebuilding = false;
+    }
+
+    static void AllOnly(ComboBox cb)
+    {
+        cb.Items.Clear();
+        cb.Items.Add("(全部)");
+        cb.SelectedIndex = 0;
+        cb.Enabled = false;
+    }
+
+    static bool Eq(string a, string b) { return string.Equals(a, b, StringComparison.OrdinalIgnoreCase); }
+
+    // 禁止使用的 VMBStick (不列入選項、不可填寫、不可當作移動的目標)
+    static readonly string[] ForbiddenSticks = { "VE", "V0", "V1" };
+    static bool IsForbiddenStick(string st)
+    {
+        string t = st.Trim();
+        foreach (string f in ForbiddenSticks) if (string.Equals(t, f, StringComparison.OrdinalIgnoreCase)) return true;
+        return false;
+    }
+
+    // Supply Status 沒有數值 (空白) 也視為「空」
+    static bool IsEmptySupply(string st) { return st.Length == 0 || st == "空"; }
+    // 篩選條件:「空」或空白 ("=" 在 Excel 多值篩選中代表空白儲存格)
+    const string SupplyCrit = "空\u0001=";
+
+    // 依 1、2 目前的選擇,即時更新 4. VMB Area 與 5. GAS Name 的選項
+    void RebuildAreaGas()
+    {
+        if (rebuilding || mcArea == null) return;
+        rebuilding = true;
+        string sc = cbScada.SelectedIndex > 0 ? (string)cbScada.SelectedItem : null;
+        string lo = cbLoc.SelectedIndex > 0 ? (string)cbLoc.SelectedItem : null;
+        List<string> areas = new List<string>();
+        foreach (string[] r in avail)
+        {
+            if (sc != null && !Eq(r[0], sc)) continue;
+            if (lo != null && !Eq(r[1], lo)) continue;
+            areas.Add(r[2]);
+        }
+        if (availHasArea) { mcArea.Enabled = true; mcArea.SetItems(Unique(areas)); }
+        else mcArea.SetAllOnly();
+        rebuilding = false;
+        UpdateGasList();
+    }
+
+    void FillFromSheet(ComboBox cb, SheetData sd, string header)
+    {
+        int col = sd.Need(header);
+        List<string> list = new List<string>();
+        HashSet<string> seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        for (int r = sd.HR + 1; r <= sd.LastRow; r++)
+        {
+            string t = sd.Cell(r, col);
+            if (t.Length > 0 && seen.Add(t)) list.Add(t);
+        }
+        PopulateList(cb, list);
+    }
+
+    static void PopulateList(ComboBox cb, List<string> items)
+    {
+        string prev = cb.SelectedItem as string;
+        items.Sort(StringComparer.CurrentCultureIgnoreCase);
+        cb.Items.Clear();
+        cb.Items.Add("(全部)");
+        foreach (string t in items) cb.Items.Add(t);
+        int idx = prev != null ? cb.Items.IndexOf(prev) : 0;
+        cb.SelectedIndex = idx >= 0 ? idx : 0;
+    }
+
+    static List<string> Unique(IEnumerable<string> src)
+    {
+        List<string> list = new List<string>();
+        HashSet<string> seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (string t in src) if (t.Length > 0 && seen.Add(t)) list.Add(t);
+        return list;
+    }
+
+    // 診斷:為什麼輸入的 GAS Name 不在清單裡 (清單只列出 Supply Status 為「空」、且符合 1、2、4 選擇的點位)
+    string DiagnoseGas(string typed)
+    {
+        SheetData sd = SheetData.Load(null);
+        int cGas;
+        if (!sd.Find("GAS Name", out cGas)) return "";
+        int cSup, cScada, cLoc, cArea;
+        bool hasSup = sd.Find("Supply Status", out cSup);
+        bool hasScada = sd.Find("VMB Scada Status", out cScada), hasLoc = sd.Find("Tool Location", out cLoc);
+        bool hasArea = sd.Find("VMB Area", out cArea);
+        string sc = (hasScada && cbScada.SelectedIndex > 0) ? (string)cbScada.SelectedItem : null;
+        string lo = (hasLoc && cbLoc.SelectedIndex > 0) ? (string)cbLoc.SelectedItem : null;
+        List<string> areaSel = hasArea ? mcArea.Selected : new List<string>();
+        string q = Sq(typed);
+
+        int total = 0, isEmpty = 0, passSL = 0, passArea = 0, forbid = 0, noCode = 0;
+        int cStk = sd.FindStick();
+        int cCodeD; bool hasCodeD = sd.Find("VMB Code", out cCodeD);
+        List<string> exScada = new List<string>(), exLoc = new List<string>(), exArea = new List<string>();
+        Dictionary<string, int> status = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+        for (int r = sd.HR + 1; r <= sd.LastRow; r++)
+        {
+            if (Sq(sd.Cell(r, cGas)).IndexOf(q, StringComparison.OrdinalIgnoreCase) < 0) continue;
+            total++;
+            string st = hasSup ? sd.Cell(r, cSup) : "";
+            string key = st.Length == 0 ? "(空白,視為空)" : st;
+            int n; status.TryGetValue(key, out n); status[key] = n + 1;
+            if (hasSup && !IsEmptySupply(st)) continue;
+            if (IsForbiddenStick(sd.Cell(r, cStk))) { forbid++; continue; }
+            isEmpty++;
+            if (hasCodeD && sd.Cell(r, cCodeD).Length == 0) { noCode++; continue; }
+            if (sc != null && !Eq(sd.Cell(r, cScada), sc)) { if (!InList(exScada, sd.Cell(r, cScada))) exScada.Add(sd.Cell(r, cScada)); continue; }
+            if (lo != null && !Eq(sd.Cell(r, cLoc), lo)) { if (!InList(exLoc, sd.Cell(r, cLoc))) exLoc.Add(sd.Cell(r, cLoc)); continue; }
+            passSL++;
+            if (areaSel.Count > 0 && !InList(areaSel, sd.Cell(r, cArea))) { if (!InList(exArea, sd.Cell(r, cArea))) exArea.Add(sd.Cell(r, cArea)); continue; }
+            passArea++;
+        }
+        if (total == 0) return "工作表裡沒有 GAS Name 含「" + typed + "」的資料,請確認拼寫。";
+
+        StringBuilder sb = new StringBuilder();
+        sb.Append("工作表共有 ").Append(total).Append(" 筆含「").Append(typed).Append("」");
+        if (hasSup)
+        {
+            List<string> parts = new List<string>();
+            foreach (KeyValuePair<string, int> kv in status) parts.Add(kv.Key + " " + kv.Value);
+            sb.Append(",Supply Status 分佈:").Append(string.Join("、", parts.ToArray()));
+            sb.Append("。清單只列 Supply Status 為「空」的點位 (").Append(isEmpty).Append(" 筆)");
+        }
+        if (sc != null || lo != null) sb.Append(",再符合 1、2 的有 ").Append(passSL).Append(" 筆");
+        if (areaSel.Count > 0) sb.Append(",再符合 4. VMB Area 的有 ").Append(passArea).Append(" 筆");
+        if (noCode > 0) sb.Append(" (另有 ").Append(noCode).Append(" 筆沒有 VMB Code,不列入)");
+        if (exScada.Count > 0) sb.Append(" 被 1. Scada Status 排除的值:").Append(string.Join("、", exScada.ToArray()));
+        if (exLoc.Count > 0) sb.Append(" 被 2. Tool Location 排除的值:").Append(string.Join("、", exLoc.ToArray()));
+        if (exArea.Count > 0) sb.Append(" 被 4. VMB Area 排除的值:").Append(string.Join("、", exArea.ToArray()));
+        if (forbid > 0) sb.Append(" (另有 ").Append(forbid).Append(" 筆是禁用的 Stick:VE、V0、V1)");
+        sb.Append("。");
+        return sb.ToString();
+    }
+
+    static bool InList(List<string> list, string v)
+    {
+        foreach (string x in list) if (Eq(x, v)) return true;
+        return false;
+    }
+
+    void UpdateGasList()
+    {
+        if (fcGas == null) return;
+        if (!availHasGas) { fcGas.SetAllOnly(); return; }
+        string sc = cbScada.SelectedIndex > 0 ? (string)cbScada.SelectedItem : null;
+        string lo = cbLoc.SelectedIndex > 0 ? (string)cbLoc.SelectedItem : null;
+        List<string> areaSel = mcArea.Selected;
+        List<string> gases = new List<string>();
+        foreach (string[] r in avail)
+        {
+            if (sc != null && !Eq(r[0], sc)) continue;
+            if (lo != null && !Eq(r[1], lo)) continue;
+            if (areaSel.Count > 0 && !InList(areaSel, r[2])) continue;
+            if (pdfGases != null && !InList(pdfGases, r[3])) continue;      // 匯入單線圖後,只能選單線圖上有的氣體
+            gases.Add(r[3]);
+        }
+        fcGas.Cb.Enabled = true;
+        fcGas.SetItems(Unique(gases));
+    }
+
+    // ===== 柱位與 VMB Code 的距離 =====
+    // 柱位 -> 數字+字母。
+    //  6/t    -> 60t   (斜線格式:柱號 x 10)
+    //  6.5/f  -> 65f   (支援小數:f 柱介於 60 和 70 之間,所以是 65)
+    //  (65f0)、65f0、65f -> 65f (已是換算後的格式,括號與後面多的數字忽略)
+    static bool ParsePos(string s, out int num, out char let)
+    {
+        num = 0; let = 'a';
+        s = s.Replace("(", "").Replace(")", "").Replace("\uFF08", "").Replace("\uFF09", "").Trim();
+        Match m = Regex.Match(s, @"^(\d+(?:\.\d+)?)\s*/\s*([A-Za-z])$");
+        if (m.Success)
+        {
+            double d = double.Parse(m.Groups[1].Value, CultureInfo.InvariantCulture);
+            num = (int)Math.Round(d * 10, MidpointRounding.AwayFromZero);
+            let = char.ToLowerInvariant(m.Groups[2].Value[0]);
+            return true;
+        }
+        m = Regex.Match(s, @"^(\d+)\s*([A-Za-z])\d*$");
+        if (m.Success)
+        {
+            num = int.Parse(m.Groups[1].Value);
+            let = char.ToLowerInvariant(m.Groups[2].Value[0]);
+            return true;
+        }
+        return false;
+    }
+
+    // 管線長度:差值 + 12~16,取 4 的倍數 (管材一支 4 米)。
+    // 範圍內有兩個選擇時 (差值剛好是 4 的倍數),取離 +15 最近的,也就是 +16。
+    static int PipeLen(int dist)
+    {
+        for (int add = 16; add >= 12; add--)
+            if ((dist + add) % 4 == 0) return dist + add;
+        return dist + 16;
+    }
+
+    // 氣源點代碼 -> 數字+字母。
+    //  閥箱格式:VB0316BB_40s0 -> 40s
+    //  單獨氣源點:A3-2-C4F8-L20-210m0-02-03 -> 210m
+    //  單獨氣源點 (只看英文):A2-SF6-L40-p-01-27 -> 只有字母 p,不看數字 (noNum = true)
+    static bool ParseCodeEx(string code, out int num, out char let, out bool single, out bool noNum)
+    {
+        num = 0; let = 'a'; single = false; noNum = false;
+        int u = code.LastIndexOf('_');
+        if (u >= 0)
+        {
+            Match m = Regex.Match(code.Substring(u + 1), @"^\s*(\d+)\s*([A-Za-z])");
+            if (m.Success)
+            {
+                num = int.Parse(m.Groups[1].Value);
+                let = char.ToLowerInvariant(m.Groups[2].Value[0]);
+                return true;
+            }
+        }
+        string[] segs = code.Split(new char[] { '-' });
+        foreach (string seg in segs)
+        {
+            Match m2 = Regex.Match(seg.Trim(), @"^(\d+)([A-Za-z])\d*$");
+            if (m2.Success)
+            {
+                num = int.Parse(m2.Groups[1].Value);
+                let = char.ToLowerInvariant(m2.Groups[2].Value[0]);
+                single = true;
+                return true;
+            }
+        }
+        foreach (string seg in segs)
+        {
+            Match m3 = Regex.Match(seg.Trim(), @"^([A-Za-z])$");
+            if (m3.Success)
+            {
+                let = char.ToLowerInvariant(m3.Groups[1].Value[0]);
+                single = true;
+                noNum = true;
+                return true;
+            }
+        }
+        return false;
+    }
+
+    static bool ParseCode(string code, out int num, out char let)
+    { bool s, nn; return ParseCodeEx(code, out num, out let, out s, out nn); }
+
+    // 柱位字母序列中要跳過的字母 (目前不跳過任何字母:q 與 r 相差 1,p 與 r 相差 2)
+    const string SkipLetters = "";
+
+    static int LetterIdx(char c)
+    {
+        int idx = 0;
+        for (char ch = 'a'; ch < c; ch++) if (SkipLetters.IndexOf(ch) < 0) idx++;
+        return idx;
+    }
+
+    static int LetterGap(char a, char b) { return Math.Abs(LetterIdx(a) - LetterIdx(b)); }
+
+    // 柱位 (pn, pl) 與代碼的差值 = 數字差 + 字母差 x 10 (只看英文的代碼不算數字差)
+    static bool CodeDist(string code, int pn, char pl, bool hasPos, out int dist, out bool single)
+    {
+        dist = -1;
+        int cn; char cl; bool noNum;
+        if (!ParseCodeEx(code, out cn, out cl, out single, out noNum)) return false;
+        if (hasPos) dist = (noNum ? 0 : Math.Abs(pn - cn)) + 10 * LetterGap(pl, cl);
+        return true;
+    }
+
+    void AddCrit(List<KeyValuePair<int, string>> crit, int col, ComboBox cb)
+    {
+        if (cb.SelectedIndex > 0) crit.Add(new KeyValuePair<int, string>(col, (string)cb.SelectedItem));
+    }
+
+    static bool Match1(SheetData sd, int r, List<KeyValuePair<int, string>> crit)
+    {
+        foreach (KeyValuePair<int, string> kv in crit)
+        {
+            string cell = sd.Cell(r, kv.Key);
+            if (kv.Value.IndexOf('\u0001') >= 0)      // 多個值:符合其中任一個即可
+            {
+                bool any = false;
+                foreach (string v in kv.Value.Split(new char[] { '\u0001' })) if (v == "=" ? cell.Length == 0 : Eq(cell, v)) { any = true; break; }
+                if (!any) return false;
+            }
+            else if (!Eq(cell, kv.Value)) return false;
+        }
+        return true;
+    }
+
+    void ApplyExcelFilter(SheetData sd, List<KeyValuePair<int, string>> crit)
+    {
+        List<KeyValuePair<int, string>> list = new List<KeyValuePair<int, string>>();
+        foreach (KeyValuePair<int, string> kv in crit)
+            list.Add(new KeyValuePair<int, string>(kv.Key, kv.Value.IndexOf('\u0001') >= 0 ? kv.Value : "=" + kv.Value));
+        ApplyAutoFilter(sd, list);
+    }
+
+    // crit 的值是完整的篩選條件字串 (例如 "=abc"、"*abc*")。
+    // 先以最下面的標題列當篩選標題;若 Excel 不接受 (例如標題儲存格被合併),改從最上面的標題列重試。
+    void ApplyAutoFilter(SheetData sd, List<KeyValuePair<int, string>> crit)
+    {
+        try { ApplyAF(sd, sd.HR, crit); }
+        catch (Exception)
+        {
+            if (sd.TopHR >= sd.HR) throw;
+            ApplyAF(sd, sd.TopHR, crit);
+        }
+    }
+
+    void ApplyAF(SheetData sd, int startRow, List<KeyValuePair<int, string>> crit)
+    {
+        object cells = Xl.Get(sd.Ws, "Cells");
+        object tl = Xl.Get(cells, "Item", startRow, sd.C0);
+        object br = Xl.Get(cells, "Item", sd.LastRow, sd.LastCol);
+        object rng = Xl.Call(sd.Ws, "Range", tl, br);
+        if (Convert.ToBoolean(Xl.Get(sd.Ws, "AutoFilterMode"))) Xl.Set(sd.Ws, "AutoFilterMode", false);
+        foreach (KeyValuePair<int, string> kv in crit)
+        {
+            int fld = kv.Key - sd.C0 + 1;
+            if (kv.Value.IndexOf('\u0001') >= 0)
+            {
+                string[] vs = kv.Value.Split(new char[] { '\u0001' });
+                object[] arr = new object[vs.Length];
+                for (int i = 0; i < vs.Length; i++) arr[i] = vs[i];
+                Xl.Call(rng, "AutoFilter", fld, (object)arr, 7);     // 7 = xlFilterValues (多個值)
+            }
+            else if (kv.Value.Length > 1 && kv.Value[0] == '=')
+            {
+                // 單一值也用「值清單」方式篩選,Excel 會逐字比對,不會把 SO2、CH4、NH3 這類看起來像儲存格位址或含 %、*、? 的文字當成運算式
+                Xl.Call(rng, "AutoFilter", fld, (object)new object[] { kv.Value.Substring(1) }, 7);
+            }
+            else Xl.Call(rng, "AutoFilter", fld, kv.Value);
+        }
+    }
+
+    // ===== VMBStick (決定要填在哪一列):可手動打字篩選 =====
+    const int StickMaxShow = 300;
+    bool stickBusy;
+
+    // 依輸入的文字重建下拉清單 (文字出現在項目中就列出;最多 StickMaxShow 筆)
+    void FillStickItems(string filter)
+    {
+        bool prevSuppress = suppressSelect;
+        suppressSelect = true;
+        cbStick.BeginUpdate();
+        cbStick.Items.Clear();
+        int n = 0;
+        foreach (Cand c in pool)
+        {
+            if (filter.Length > 0 && c.Label().IndexOf(filter, StringComparison.OrdinalIgnoreCase) < 0
+                && Combined(c).IndexOf(filter, StringComparison.OrdinalIgnoreCase) < 0) continue;
+            cbStick.Items.Add(c);
+            if (++n >= StickMaxShow) break;
+        }
+        cbStick.EndUpdate();
+        suppressSelect = prevSuppress;
+    }
+
+    void StickTyped()
+    {
+        if (stickBusy) return;
+        stickBusy = true;
+        string t = cbStick.Text;
+        int sel = cbStick.SelectionStart;
+        FillStickItems(t.Trim());
+        cbStick.Text = t;
+        cbStick.SelectionStart = sel;
+        cbStick.SelectionLength = 0;
+        cbStick.DroppedDown = cbStick.Items.Count > 0;
+        Cursor.Current = Cursors.Default;
+        stickBusy = false;
+        UpdatePipePreview();
+    }
+
+    // 程式指定選取某一個 Stick (清單被篩選過時,先還原完整清單)
+    void SelectStick(Cand c)
+    {
+        stickBusy = true;
+        bool prevSuppress = suppressSelect;
+        suppressSelect = true;
+        FillStickItems("");
+        if (!cbStick.Items.Contains(c)) cbStick.Items.Insert(0, c);
+        cbStick.SelectedItem = c;
+        suppressSelect = prevSuppress;
+        stickBusy = false;
+    }
+
+    // 目前選定的 Stick:從清單選的,或打字後只剩唯一符合的項目
+    Cand CurrentStick()
+    {
+        Cand c = cbStick.SelectedItem as Cand;
+        if (c != null) return c;
+        string t = cbStick.Text.Trim();
+        if (t.Length == 0) return null;
+        Cand only = null;
+        int count = 0;
+        foreach (Cand x in pool)
+        {
+            if (string.Equals(x.Label(), t, StringComparison.OrdinalIgnoreCase) || string.Equals(Combined(x), t, StringComparison.OrdinalIgnoreCase)) return x;
+            if (x.Label().IndexOf(t, StringComparison.OrdinalIgnoreCase) >= 0 || Combined(x).IndexOf(t, StringComparison.OrdinalIgnoreCase) >= 0) { only = x; count++; }
+        }
+        return count == 1 ? only : null;
+    }
+
+    // 離開欄位時:只剩唯一符合的項目就自動選定
+    static string Combined(Cand c) { return c.Stick.Length > 0 ? c.Code + "-" + c.Stick : c.Code; }
+
+    // 直接輸入「VMB Code-VMBStick」(例:VB0111AAA_50s0-S5) 時,到工作表找出那一列 (不必先篩選)。
+    // 找到唯一的一列就選定它 (並跳到該列);找不到或有多列相同時,在狀態列說明。
+    bool TryResolveTyped()
+    {
+        if (cbStick.SelectedItem != null) return true;
+        string t = cbStick.Text.Trim();
+        if (t.Length == 0) return false;
+        if (CurrentStick() != null) return true;     // 清單裡已能唯一對應
+
+        SheetData sd = SheetData.Load(null);
+        int cCode = sd.Need("VMB Code"), cStick = sd.FindStick();
+        string tq = Sq(t);
+        List<int> hits = new List<int>();
+        for (int r = sd.HR + 1; r <= sd.LastRow; r++)
+        {
+            string code = sd.Cell(r, cCode);
+            if (code.Length == 0) continue;
+            string stick = sd.Cell(r, cStick);
+            string comb = stick.Length > 0 ? code + "-" + stick : code;
+            if (Eq(Sq(comb), tq)) hits.Add(r);
+        }
+        if (hits.Count == 0)
+        {
+            SetStatus(false, "在工作表找不到「" + t + "」。可輸入 VMB Code-VMBStick (例如 VB0111AAA_50s0-S5),或打字篩選後從清單選擇。");
+            return false;
+        }
+        if (hits.Count > 1)
+        {
+            StringBuilder rs = new StringBuilder();
+            for (int i = 0; i < Math.Min(5, hits.Count); i++) { if (i > 0) rs.Append("、"); rs.Append(hits[i]); }
+            SetStatus(false, "「" + t + "」在工作表有 " + hits.Count + " 列 (第 " + rs + (hits.Count > 5 ? " … " : " ") + "列),請改從清單選擇。");
+            return false;
+        }
+
+        int row = hits[0];
+        Cand c = new Cand();
+        c.Row = row; c.Code = sd.Cell(row, cCode); c.Stick = sd.Cell(row, cStick);
+        if (IsForbiddenStick(c.Stick)) { SetStatus(false, "VMBStick「" + c.Stick + "」禁止使用 (VE、V0、V1)。"); return false; }
+
+        // 差值:用篩選頁輸入的柱位;沒填就用這一頁的「機台柱位」
+        int dd; bool sg;
+        bool parsed = CodeDist(c.Code, 0, 'a', false, out dd, out sg);
+        c.Single = parsed && sg;
+        c.NoPos = !parsed;
+        string posText = tbPos.Text.Trim().Length > 0 ? tbPos.Text.Trim() : fb[3].Text.Trim();
+        int pn; char pl;
+        if (parsed && ParsePos(posText, out pn, out pl) && CodeDist(c.Code, pn, pl, true, out dd, out sg)) c.Dist = dd;
+
+        pool.Insert(0, c);
+        lastWs = sd.Ws;
+        lastStickCol = cStick > 0 ? cStick : cCode;
+        SelectStick(c);
+        UpdatePipePreview();
+        try { GoToStick(c); } catch (Exception) { }
+        SetStatus(true, "已選定「" + t + "」(第 " + row + " 列)" + (c.Dist >= 0 ? ",差值 " + c.Dist : "") + "。");
+        return true;
+    }
+
+    void StickLeave()
+    {
+        if (stickBusy || cbStick.SelectedItem != null) return;
+        Cand c = CurrentStick();
+        if (c != null) { SelectStick(c); UpdatePipePreview(); return; }
+        if (cbStick.Text.Trim().Length > 0) Run(delegate { TryResolveTyped(); });
+    }
+
+    void SetPool(List<Cand> rows)
+    {
+        pool = rows;
+        suppressSelect = true;
+        stickBusy = true;
+        FillStickItems("");
+        cbStick.SelectedIndex = -1;
+        cbStick.Text = "";
+        stickBusy = false;
+        lbCand.Items.Clear();
+        suppressSelect = false;
+        UpdatePipePreview();
+    }
+
+    // ===== 步驟 3:先篩選 (VMB Scada Status + Tool Location + Supply Status=空),必須先按 =====
+    void FilterStage1()
+    {
+        SheetData sd = SheetData.Load(null);
+        if (sd.LastRow <= sd.HR) { SetStatus(false, "標題列下方沒有資料。"); return; }
+        int cScada, cLoc, cSupply;
+        bool hasScada = sd.Find("VMB Scada Status", out cScada), hasLoc = sd.Find("Tool Location", out cLoc);
+        bool hasSup = sd.Find("Supply Status", out cSupply);
+        int cCode = sd.Need("VMB Code"), cStick = sd.FindStick();
+
+        List<KeyValuePair<int, string>> crit = new List<KeyValuePair<int, string>>();
+        if (hasScada) AddCrit(crit, cScada, cbScada);
+        if (hasLoc) AddCrit(crit, cLoc, cbLoc);
+        if (hasSup) crit.Add(new KeyValuePair<int, string>(cSupply, SupplyCrit));
+        if (crit.Count == 0) { SetStatus(false, "沒有可篩選的條件:這個工作表沒有 Supply Status 欄位,且 1、2 都選「全部」。"); return; }
+        ApplyExcelFilter(sd, crit);
+
+        List<int> matchedRows = new List<int>();
+        int forbidden = 0;
+        for (int r = sd.HR + 1; r <= sd.LastRow; r++)
+        {
+            if (sd.Cell(r, cCode).Length == 0 || !Match1(sd, r, crit)) continue;
+            if (IsForbiddenStick(sd.Cell(r, cStick))) { forbidden++; continue; }      // VE、V0、V1 禁止使用
+            matchedRows.Add(r);
+        }
+
+        int cArea, cGas;
+        bool hasArea = sd.Find("VMB Area", out cArea), hasGas = sd.Find("GAS Name", out cGas);
+        List<Cand> rows = new List<Cand>();
+        List<string[]> newAvail = new List<string[]>();
+        foreach (int r in matchedRows)
+        {
+            Cand c = new Cand(); c.Row = r; c.Code = sd.Cell(r, cCode); c.Stick = sd.Cell(r, cStick);
+            int d0; bool s0;
+            c.NoPos = !CodeDist(c.Code, 0, 'a', false, out d0, out s0);
+            rows.Add(c);
+            newAvail.Add(new string[] {
+                hasScada ? sd.Cell(r, cScada) : "", hasLoc ? sd.Cell(r, cLoc) : "",
+                hasArea ? sd.Cell(r, cArea) : "", hasGas ? sd.Cell(r, cGas) : "" });
+        }
+        avail = newAvail;
+        lastWs = sd.Ws; lastStickCol = cStick > 0 ? cStick : cCode;
+        SetPool(rows);
+
+        if (rows.Count == 0) { ResetStage1(); SetStatus(false, "已套用篩選,但沒有符合條件的資料。"); return; }
+        stage1Done = true;
+        RebuildAreaGas();   // 依目前 1、2 的選擇,列出可選的 Area 與 GAS Name
+        SetStatus(true, "已先篩選" + (hasSup ? " (含 Supply Status =「空」)" : "") + ",共 " + rows.Count + " 筆"
+            + (forbidden > 0 ? ",已排除禁用的 Stick (VE、V0、V1) " + forbidden + " 筆" : "") + "。請選 4. VMB Area、5. GAS Name,再填 6. 柱位。");
+    }
+
+    // ===== 步驟 6:套用全部條件,依閥箱 (VMB Code) 找最近的 10 組 =====
+    void FindNearest()
+    {
+        if (!stage1Done) { SetStatus(false, "請先按「3. 先篩選一次」(1、2 可略過,維持「全部」即可)。"); return; }
+        string posText = tbPos.Text.Trim();
+        bool hasPos = posText.Length > 0;
+        int pn = 0; char pl = 'a';
+        if (hasPos && !ParsePos(posText, out pn, out pl))
+        { SetStatus(false, "柱位格式不正確,請輸入例如 6/t、6.5/f 或 65f0"); return; }
+
+        SheetData sd = SheetData.Load(null);
+        if (sd.LastRow <= sd.HR) { SetStatus(false, "標題列下方沒有資料。"); return; }
+        int cScada, cLoc, cArea, cGas, cSupply;
+        bool hasScada = sd.Find("VMB Scada Status", out cScada), hasLoc = sd.Find("Tool Location", out cLoc);
+        bool hasArea = sd.Find("VMB Area", out cArea), hasGas = sd.Find("GAS Name", out cGas), hasSup = sd.Find("Supply Status", out cSupply);
+        int cCode = sd.Need("VMB Code"), cStick = sd.FindStick();
+
+        List<KeyValuePair<int, string>> crit = new List<KeyValuePair<int, string>>();
+        if (hasScada) AddCrit(crit, cScada, cbScada);
+        if (hasLoc) AddCrit(crit, cLoc, cbLoc);
+        if (hasArea)
+        {
+            List<string> av = mcArea.Selected;
+            if (av.Count > 0) crit.Add(new KeyValuePair<int, string>(cArea, string.Join("\u0001", av.ToArray())));
+        }
+        if (hasGas)
+        {
+            if (fcGas.Invalid)
+            {
+                string typed = fcGas.FirstInvalid();
+                SetStatus(false, "GAS Name「" + typed + "」不在清單中。" + DiagnoseGas(typed));
+                return;
+            }
+            string gv = fcGas.Value;
+            if (gv != null) crit.Add(new KeyValuePair<int, string>(cGas, gv));
+        }
+        if (hasSup) crit.Add(new KeyValuePair<int, string>(cSupply, SupplyCrit));
+        if (crit.Count > 0) ApplyExcelFilter(sd, crit);
+
+        // 每個 VMB Code 在整張表的總點數與已使用點數 (Supply Status 不是空白也不是「空」)
+        Dictionary<string, int[]> stat = new Dictionary<string, int[]>(StringComparer.OrdinalIgnoreCase);
+        for (int r = sd.HR + 1; r <= sd.LastRow; r++)
+        {
+            string code = sd.Cell(r, cCode);
+            if (code.Length == 0) continue;
+            int[] st;
+            if (!stat.TryGetValue(code, out st)) { st = new int[2]; stat[code] = st; }
+            st[0]++;
+            if (hasSup)
+            {
+                string sup = sd.Cell(r, cSupply);
+                if (sup.Length > 0 && sup != "空") st[1]++;
+            }
+        }
+
+        List<int> matchedRows = new List<int>();
+        int forbidden = 0;
+        for (int r = sd.HR + 1; r <= sd.LastRow; r++)
+        {
+            if (sd.Cell(r, cCode).Length == 0 || !Match1(sd, r, crit)) continue;
+            if (IsForbiddenStick(sd.Cell(r, cStick))) { forbidden++; continue; }      // VE、V0、V1 禁止使用
+            matchedRows.Add(r);
+        }
+
+        Dictionary<string, Group> groups = new Dictionary<string, Group>(StringComparer.OrdinalIgnoreCase);
+        List<Group> glist = new List<Group>();
+        List<Cand> rows = new List<Cand>();
+        foreach (int r in matchedRows)
+        {
+            Cand c = new Cand(); c.Row = r; c.Code = sd.Cell(r, cCode); c.Stick = sd.Cell(r, cStick);
+            int dd; bool single;
+            bool parsed = CodeDist(c.Code, pn, pl, hasPos, out dd, out single);
+            c.Single = parsed && single;
+            c.NoPos = !parsed;
+            if (hasPos && parsed) c.Dist = dd;
+            rows.Add(c);
+
+            Group g;
+            string key = c.Single ? "#row" + r : c.Code;     // 單獨氣源點:一個點就是一組
+            if (!groups.TryGetValue(key, out g))
+            {
+                g = new Group(); g.Code = c.Code; g.Dist = c.Dist; g.Single = c.Single;
+                int[] st;
+                if (c.Single) { g.Total = 1; g.Used = 0; }
+                else if (stat.TryGetValue(c.Code, out st)) { g.Total = st[0]; g.Used = st[1]; }
+                groups[key] = g; glist.Add(g);
+            }
+            g.Sticks.Add(c); c.Grp = g;
+        }
+        foreach (Group g in glist) g.Sticks.Sort(Group.CmpStick);
+        lastWs = sd.Ws; lastStickCol = cStick > 0 ? cStick : cCode;
+        int matched = rows.Count;
+        int noPos = 0; string firstNoPos = "";
+        foreach (Cand r0 in rows) if (r0.NoPos) { noPos++; if (firstNoPos.Length == 0) firstNoPos = r0.Code; }
+        string noPosNote = noPos > 0 ? "。另有 " + noPos + " 筆氣源點 (例如 " + firstNoPos + ") 無法得知是幾柱,不計算差值,未列入最近清單" : "";
+        if (forbidden > 0) noPosNote += "。已排除禁用的 Stick (VE、V0、V1) " + forbidden + " 筆";
+
+        if (matched == 0) { SetPool(rows); SetStatus(false, "已套用篩選,但沒有符合條件的資料。"); return; }
+        if (!hasPos) { SetPool(rows); SetStatus(true, "已篩選,共 " + matched + " 筆 (" + glist.Count + " 組閥箱)。(未輸入柱位,未計算最近點)"); return; }
+
+        // 依「差值小優先、其次剩餘少的優先」排序,取前 10 組
+        List<Group> ranked = new List<Group>();
+        foreach (Group g in glist) if (g.Dist >= 0) ranked.Add(g);
+        ranked.Sort(Group.CmpPriority);
+        List<Group> shown = ranked.GetRange(0, Math.Min(10, ranked.Count));
+        int topCount = shown.Count;
+
+        // 填寫分頁的 VMBStick 選單順序:顯示的 10 組 -> 其餘依距離 -> 無法解析距離的
+        List<Cand> ordered = new List<Cand>();
+        foreach (Group g in shown) ordered.AddRange(g.Sticks);
+        for (int i = topCount; i < ranked.Count; i++) ordered.AddRange(ranked[i].Sticks);
+        foreach (Group g in glist) if (g.Dist < 0) ordered.AddRange(g.Sticks);
+        SetPool(ordered);
+
+        if (shown.Count == 0) { SetStatus(false, "已篩選 " + matched + " 筆,但氣源點代碼都無法得知是幾柱 (例如 " + firstNoPos + "),不計算差值,未列入最近清單。可在「自動填寫」頁的 VMBStick 選單自行選擇。"); return; }
+
+        suppressSelect = true;
+        foreach (Group g in shown) lbCand.Items.Add(g);
+        suppressSelect = false;
+        lbCand.SelectedIndex = 0;   // 會同步選好第一個 Stick,並讓 Excel 跳到該列
+        Group best = shown[0];
+        string defStick = best.Sticks[0].Stick.Length > 0 ? best.Sticks[0].Stick : best.Sticks[0].Code;
+        if (best.Single)
+            SetStatus(true, "已篩選 " + matched + " 筆、" + glist.Count + " 組" + "。首選:" + best.Code + " (差值 " + best.Dist + ",單獨氣源點)。已帶入自動填寫頁 VMBStick 預設:" + defStick + noPosNote);
+        else
+            SetStatus(true, "已篩選 " + matched + " 筆、" + glist.Count + " 組" + "。首選:" + best.Code + " (差值 " + best.Dist + "),剩 " + best.Sticks.Count + " 個,已用 " + best.Used + "/" + best.Total + "。已帶入自動填寫頁 VMBStick 預設:" + defStick + noPosNote);
+    }
+
+    void GoToStick(Cand c)
+    {
+        if (lastWs == null) return;
+        Xl.Call(lastWs, "Activate");
+        object cell = Xl.Get(Xl.Get(lastWs, "Cells"), "Item", c.Row, lastStickCol);
+        Xl.Call(Xl.App(), "Goto", cell, true);
+    }
+
+    void ClearFilter()
+    {
+        object ws = Xl.Get(Xl.App(), "ActiveSheet");
+        if (Convert.ToBoolean(Xl.Get(ws, "FilterMode"))) Xl.Call(ws, "ShowAllData");
+        SetStatus(true, "已清除篩選條件。");
+    }
+
+    const string EmptySupply = "空";
+
+    // 檢查 Area:VMB Scada Status 要跟 VMB Area 的區域一致 (例:Area「A1 L20 P2」→ Scada Status 應為 A1)
+    void CheckArea()
+    {
+        SheetData sd = SheetData.Load(null);
+        if (sd.LastRow <= sd.HR) { SetStatus(false, "標題列下方沒有資料。"); return; }
+        int cScada, cArea;
+        if (!sd.Find("VMB Scada Status", out cScada) || !sd.Find("VMB Area", out cArea))
+        { SetStatus(false, "這個工作表沒有「VMB Scada Status」或「VMB Area」欄位。"); return; }
+
+        List<int> rows = new List<int>();
+        List<string> fixes = new List<string>();
+        Dictionary<string, int> pairs = new Dictionary<string, int>();
+        for (int r = sd.HR + 1; r <= sd.LastRow; r++)
+        {
+            string area = sd.Cell(r, cArea).Trim();
+            Match m = Regex.Match(area, @"^([A-Za-z]\d+(?:-\d+)?)");
+            if (!m.Success) continue;
+            string want = m.Groups[1].Value.ToUpper();
+            string cur = sd.Cell(r, cScada).Trim();
+            if (cur.Length == 0 || string.Equals(cur, want, StringComparison.OrdinalIgnoreCase)) continue;
+            rows.Add(r); fixes.Add(want);
+            string key = cur + " → " + want + "  (VMB Area 例:" + area + ")";
+            int n; pairs.TryGetValue(key, out n); pairs[key] = n + 1;
+        }
+        if (rows.Count == 0) { SetStatus(true, "VMB Scada Status 與 VMB Area 都一致,沒有要修改的列。"); return; }
+
+        StringBuilder msg = new StringBuilder();
+        msg.AppendLine("找到 " + rows.Count + " 列的 VMB Scada Status 與 VMB Area 的區域不一致。");
+        msg.AppendLine("要把 VMB Scada Status 改成 VMB Area 的區域嗎?");
+        msg.AppendLine();
+        int shown = 0;
+        foreach (KeyValuePair<string, int> kv in pairs)
+        {
+            if (shown++ >= 10) { msg.AppendLine("…"); break; }
+            msg.AppendLine(kv.Value + " 列:" + kv.Key);
+        }
+        msg.AppendLine();
+        msg.AppendLine("此操作無法用 Ctrl+Z 復原,建議先備份。");
+        if (MessageBox.Show(this, msg.ToString(), "確認檢查 Area", MessageBoxButtons.YesNo, MessageBoxIcon.Warning) != DialogResult.Yes)
+        { SetStatus(false, "已取消。"); return; }
+
+        object cells = Xl.Get(sd.Ws, "Cells");
+        for (int i = 0; i < rows.Count; i++) Xl.Set(Xl.Get(cells, "Item", rows[i], cScada), "Value2", fixes[i]);
+        try { ReloadLists(); } catch (Exception) { }
+        ResetStage1();
+        SetStatus(true, "已修正 " + rows.Count + " 列的 VMB Scada Status。請重新按 3 篩選。");
+    }
+
+    // 檢查已移除機台:整張表中 Source /Tool Code 是空的、但 Supply Status 還是「預排」的列,
+    // 代表機台已被移除,把自動填寫的欄位清空,Supply Status 改回「空」
+    void CheckRemoved()
+    {
+        SheetData sd = SheetData.Load(null);
+        if (sd.LastRow <= sd.HR) { SetStatus(false, "標題列下方沒有資料。"); return; }
+        int cTool = sd.Need("Source /Tool Code");
+        int cSup = sd.Need("Supply Status");
+        int cCode = sd.Need("VMB Code"), cStick = sd.FindStick();
+
+        List<int> rows = new List<int>();
+        for (int r = sd.HR + 1; r <= sd.LastRow; r++)
+        {
+            if (sd.Cell(r, cCode).Length == 0) continue;
+            if (sd.Cell(r, cTool).Length > 0) continue;
+            if (!Eq(Sq(sd.Cell(r, cSup)), Sq(DefaultSupply))) continue;
+            rows.Add(r);
+        }
+        if (rows.Count == 0)
+        {
+            SetStatus(true, "沒有已移除機台:找不到「Source /Tool Code」是空的、Supply Status 為「" + DefaultSupply + "」的列。");
+            return;
+        }
+
+        List<int> clearCols = new List<int>();
+        List<string> names = new List<string>();
+        foreach (string h in FillHeaders)
+        {
+            int cc;
+            if (sd.Find(h, out cc) && !clearCols.Contains(cc)) { clearCols.Add(cc); names.Add(h); }
+        }
+        bool pipeAdded = false;
+        foreach (int pc in sd.PipeCols)
+            if (!clearCols.Contains(pc)) { clearCols.Add(pc); pipeAdded = true; }
+        if (pipeAdded) names.Add("管線長度");
+
+        StringBuilder msg = new StringBuilder();
+        msg.AppendLine("找到 " + rows.Count + " 列的 Source /Tool Code 是空的,但 Supply Status 還是「" + DefaultSupply + "」(機台已移除)。");
+        msg.AppendLine("要清除這些列「自動填寫」的欄位,並把 Supply Status 改回「" + EmptySupply + "」嗎?");
+        msg.AppendLine();
+        for (int i = 0; i < Math.Min(8, rows.Count); i++)
+        {
+            int r = rows[i];
+            string code = sd.Cell(r, cCode), stick = sd.Cell(r, cStick);
+            msg.AppendLine("第 " + r + " 列:" + (stick.Length > 0 ? code + "-" + stick : code));
+        }
+        if (rows.Count > 8) msg.AppendLine("… 共 " + rows.Count + " 列");
+        msg.AppendLine();
+        msg.AppendLine("清除的欄位:" + string.Join("、", names.ToArray()));
+        msg.AppendLine("此操作無法用 Ctrl+Z 復原,建議先備份。");
+        if (MessageBox.Show(this, msg.ToString(), "確認清除已移除機台", MessageBoxButtons.YesNo, MessageBoxIcon.Warning) != DialogResult.Yes)
+        { SetStatus(false, "已取消。"); return; }
+
+        object cells = Xl.Get(sd.Ws, "Cells");
+        foreach (int r in rows)
+        {
+            foreach (int c in clearCols) Xl.Method(Xl.Get(cells, "Item", r, c), "ClearContents");
+            Xl.Set(Xl.Get(cells, "Item", r, cSup), "Value2", EmptySupply);
+        }
+        SetPool(new List<Cand>());
+        ResetStage1();
+        SetStatus(true, "已清除 " + rows.Count + " 列已移除機台的填寫內容,Supply Status 改回「" + EmptySupply + "」。請重新按 3 篩選。");
+    }
+
+    // 清除填寫:把 Excel 目前選取的列 (可多列) 的「自動填寫」欄位清空,Supply Status 改回「空」
+    void ClearFill()
+    {
+        SheetData sd = SheetData.Load(null);
+        int r1, r2;
+        try
+        {
+            object sel = Xl.Get(sd.App, "Selection");
+            if (Xl.Int(Xl.Get(Xl.Get(sel, "Areas"), "Count")) > 1) { SetStatus(false, "請選取單一連續範圍。"); return; }
+            r1 = Xl.Int(Xl.Get(sel, "Row"));
+            r2 = r1 + Xl.Int(Xl.Get(Xl.Get(sel, "Rows"), "Count")) - 1;
+        }
+        catch (Exception) { SetStatus(false, "請先在 Excel 選取要清除的那一列 (可多列)。"); return; }
+        if (r1 <= sd.HR) r1 = sd.HR + 1;
+        if (r2 > sd.LastRow) r2 = sd.LastRow;
+        if (r1 > r2) { SetStatus(false, "選取的儲存格不在資料列內,請先在 Excel 選取要清除的那一列。"); return; }
+        if (r2 - r1 + 1 > 200) { SetStatus(false, "一次最多清除 200 列,請縮小選取範圍。"); return; }
+
+        object cells = Xl.Get(sd.Ws, "Cells");
+        List<int> rows = new List<int>();
+        for (int r = r1; r <= r2; r++)
+        {
+            object rowRange = Xl.Get(Xl.Get(cells, "Item", r, 1), "EntireRow");
+            if (!Convert.ToBoolean(Xl.Get(rowRange, "Hidden"))) rows.Add(r);      // 被篩選隱藏的列不處理
+        }
+        if (rows.Count == 0) { SetStatus(false, "選取範圍內沒有可清除的列 (被篩選隱藏的列不會處理)。"); return; }
+
+        // 要清除的欄位 = 「自動填寫」會填的欄位 + 管線長度欄
+        List<int> clearCols = new List<int>();
+        List<string> names = new List<string>();
+        foreach (string h in FillHeaders)
+        {
+            int cc;
+            if (sd.Find(h, out cc) && !clearCols.Contains(cc)) { clearCols.Add(cc); names.Add(h); }
+        }
+        bool pipeAdded = false;
+        foreach (int pc in sd.PipeCols)
+            if (!clearCols.Contains(pc)) { clearCols.Add(pc); pipeAdded = true; }
+        if (pipeAdded) names.Add("管線長度");
+        int cSup = sd.Need("Supply Status");
+        int cCode = sd.Need("VMB Code"), cStick = sd.FindStick();
+        int cTool; if (!sd.Find("Source /Tool Code", out cTool)) cTool = 0;
+
+        StringBuilder msg = new StringBuilder();
+        msg.AppendLine("要清除以下 " + rows.Count + " 列「自動填寫」的欄位,並把 Supply Status 改回「" + EmptySupply + "」嗎?");
+        msg.AppendLine();
+        for (int i = 0; i < Math.Min(6, rows.Count); i++)
+        {
+            int r = rows[i];
+            string code = sd.Cell(r, cCode), stick = sd.Cell(r, cStick), tool = sd.Cell(r, cTool);
+            msg.AppendLine("第 " + r + " 列:" + (stick.Length > 0 ? code + "-" + stick : code) + (tool.Length > 0 ? "   機台:" + tool : "") + "   狀態:" + sd.Cell(r, cSup));
+        }
+        if (rows.Count > 6) msg.AppendLine("… 共 " + rows.Count + " 列");
+        msg.AppendLine();
+        msg.AppendLine("清除的欄位:" + string.Join("、", names.ToArray()));
+        int notPre = 0;
+        foreach (int r in rows) if (sd.Cell(r, cSup) != DefaultSupply) notPre++;
+        if (notPre > 0) msg.AppendLine("注意:有 " + notPre + " 列的 Supply Status 不是「" + DefaultSupply + "」。");
+        msg.AppendLine("此操作無法用 Ctrl+Z 復原。");
+        if (MessageBox.Show(this, msg.ToString(), "確認清除", MessageBoxButtons.YesNo, MessageBoxIcon.Warning) != DialogResult.Yes)
+        { SetStatus(false, "已取消。"); return; }
+
+        foreach (int r in rows)
+        {
+            foreach (int c in clearCols) Xl.Method(Xl.Get(cells, "Item", r, c), "ClearContents");
+            Xl.Set(Xl.Get(cells, "Item", r, cSup), "Value2", EmptySupply);
+        }
+
+        // 狀態已改變:清掉舊的篩選結果,要求重新篩選
+        SetPool(new List<Cand>());
+        ResetStage1();
+        SetStatus(true, "已清除 " + rows.Count + " 列:自動填寫的欄位已清空,Supply Status 改回「" + EmptySupply + "」。請重新按 3 篩選。");
+    }
+
+    // ===== 自動填寫固定欄位 =====
+    // 6 位數 (YYMMDD) 轉成 yyyy/MM/dd,例如 261011 -> 2026/10/11;不是 6 位數就原樣回傳;日期不合法回傳 null
+    static string NormalizeDate(string t)
+    {
+        if (!Regex.IsMatch(t, @"^\d{6}$")) return t;
+        int yy = int.Parse(t.Substring(0, 2)), mm = int.Parse(t.Substring(2, 2)), dd = int.Parse(t.Substring(4, 2));
+        try { return new DateTime(2000 + yy, mm, dd).ToString("yyyy/MM/dd", CultureInfo.InvariantCulture); }
+        catch (Exception) { return null; }
+    }
+
+    static void WriteText(object cells, int row, int col, string v)
+    {
+        string w = Regex.IsMatch(v, @"^\d+/\d+$") ? "'" + v : v;   // 避免 6/7 被轉成日期
+        Xl.Set(Xl.Get(cells, "Item", row, col), "Value2", w);
+    }
+
+    void ApplyFill()
+    {
+        Cand c = CurrentStick();
+        if (c == null && cbStick.Text.Trim().Length > 0 && TryResolveTyped()) c = CurrentStick();
+        if (c == null)
+        {
+            if (cbStick.Text.Trim().Length == 0)
+                SetStatus(false, "請先在上方選擇 VMBStick:從「篩選」分頁的結果選,或直接輸入 VMB Code-VMBStick (例如 VB0111AAA_50s0-S5)。");
+            return;
+        }
+        if (IsForbiddenStick(c.Stick)) { SetStatus(false, "VMBStick「" + c.Stick + "」禁止使用 (VE、V0、V1)。"); return; }
+
+        // 開Tee 數量檢查:0、1 不能開Tee
+        int teeN = 0;
+        if (chkTee.Checked)
+        {
+            int n;
+            if (!int.TryParse(numTee.Text.Trim(), out n)) n = -1;
+            if (n < 2)
+            {
+                MessageBox.Show(this, "開Tee數量不可為 0 或 1,請輸入 2 以上的數字。", "警示", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                SetStatus(false, "開Tee數量不可為 0 或 1。");
+                return;
+            }
+            teeN = n;
+        }
+        bool tee = teeN > 0;
+
+        // 開Tee:每個 Tee 各自的 Tool Chamber 都要填
+        string[] chambers = null;
+        if (tee)
+        {
+            chambers = new string[teeN];
+            for (int k = 0; k < teeN; k++)
+            {
+                string t = (k < teeBoxes.Count) ? teeBoxes[k].Text.Trim() : "";
+                if (t.Length == 0)
+                {
+                    MessageBox.Show(this, "請填寫每一個 Tee 的 Tool Chamber (共 " + teeN + " 格)。", "警示", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                    SetStatus(false, "請填寫每一個 Tee 的 Tool Chamber (共 " + teeN + " 格)。");
+                    return;
+                }
+                chambers[k] = t;
+            }
+        }
+
+        StringBuilder warn = new StringBuilder();
+        List<string[]> items = new List<string[]>();   // {欄位標題, 值}
+        bool any = false;
+        for (int i = 0; i < FillHeaders.Length; i++)
+        {
+            if (tee && i == 2) continue;      // 開Tee:Tool Chamber 由下方各 Tee 的填寫格決定
+            string v = (i == 8) ? FixedVendor : fb[i].Text.Trim();
+            if (v.Length == 0) continue;
+            if (i == 7 || i == 9)
+            {
+                string nd = NormalizeDate(v);
+                if (nd == null) { SetStatus(false, FillHeaders[i] + " 的日期不正確 (格式:261011 或 2026/10/11)。"); return; }
+                v = nd;
+            }
+            items.Add(new string[] { FillHeaders[i], v });
+            if (i != 8) any = true;
+        }
+        string sv = cbSupply.Text.Trim();
+        if (sv.Length > 0 && sv != NoChange) { items.Add(new string[] { "Supply Status", sv }); any = true; }
+        string pipeVal = null;
+        if (chkPipe.Checked)
+        {
+            if (c.Dist >= 0)
+            {
+                pipeVal = PipeLen(c.Dist).ToString(CultureInfo.InvariantCulture);
+                any = true;
+            }
+            else if (c.NoPos)
+                MessageBox.Show(this, "氣源點「" + c.Code + "」這種格式無法得知是幾柱、數字是多少,所以不計算長度差值,管線長度欄位不會填入,請自行填寫。",
+                    "提示", MessageBoxButtons.OK, MessageBoxIcon.Information);
+            else warn.AppendLine("此列沒有差值 (未輸入柱位),管線長度欄位將不會填入。");
+        }
+        if (tee) any = true;
+        if (!any) { SetStatus(false, "請至少輸入一個欄位的內容。"); return; }
+
+        SheetData sd = SheetData.Load(lastWs);
+        int row = c.Row;
+        if (row <= sd.HR || row > sd.LastRow || sd.Cell(row, sd.FindStick()) != c.Stick || sd.Cell(row, sd.Need("VMB Code")) != c.Code)
+        { SetStatus(false, "資料列已變動,請重新篩選後再填寫。"); return; }
+
+        string sup = sd.Cell(row, sd.Need("Supply Status"));
+        if (!IsEmptySupply(sup)) warn.AppendLine("這一列的 Supply Status 是「" + sup + "」,不是「空」。");
+        // 管線長度:填入所有標題含 Pipe Length 的欄位
+        if (pipeVal != null)
+        {
+            if (sd.PipeCols.Count == 0) throw new Exception("找不到管線長度欄 (標題需是「GC→VMB GC→VDB VDB→VMB VMB→VMB Stick→Tool Stick→R.B Stick→V.P Pipe Length(M)」或「VDB→VMB Stick→Tool Stick→R.B Stick→V.P Pipe Length (M)」)。");
+            for (int k = 0; k < sd.PipeCols.Count; k++)
+                items.Add(new string[] { SheetData.PipeHeader + "#" + k, pipeVal });
+        }
+        int[] cols = new int[items.Count];
+        for (int i = 0; i < items.Count; i++)
+        {
+            cols[i] = sd.ColOf(items[i][0]);
+            if (items[i][0] == "Supply Status") continue;
+            string old = sd.Cell(row, cols[i]);
+            if (old.Length > 0 && old != items[i][1])
+                warn.AppendLine(SheetData.ShowName(items[i][0]) + " 目前已有內容:" + old + " → 將改為 " + items[i][1]);
+        }
+        if (tee)
+        {
+            string oldCh = sd.Cell(row, sd.Need("Tool Chamber"));
+            if (oldCh.Length > 0 && oldCh != TeeSourceChamber)
+                warn.AppendLine("第 " + row + " 列的 Tool Chamber 目前是「" + oldCh + "」,將改為「" + TeeSourceChamber + "」。");
+            warn.AppendLine("開Tee:在第 " + row + " 列下方插入 " + teeN + " 列,複製第 " + row + " 列的資料 (不含自動填寫的欄位),"
+                + "自動填寫的內容與各自的 Tool Chamber 填入這 " + teeN + " 列,VMBStick 若為空白才依序填 1~" + teeN + " (已有數值則沿用)"
+                + ";第 " + row + " 列也會填入自動填寫的內容,Tool Chamber 固定填「" + TeeSourceChamber + "」。此操作無法用 Ctrl+Z 復原。");
+        }
+        if (warn.Length > 0)
+        {
+            string who = c.Stick.Length > 0 ? "VMBStick「" + c.Stick + "」" : "氣源點「" + c.Code + "」";
+            DialogResult dr = MessageBox.Show(this, warn.ToString() + "\n仍要" + (tee ? "開Tee" : "寫入") + " " + who + " (第 " + row + " 列) 嗎?", "確認",
+                MessageBoxButtons.YesNo, tee ? MessageBoxIcon.Question : MessageBoxIcon.Warning);
+            if (dr != DialogResult.Yes) { SetStatus(false, "已取消。"); return; }
+        }
+
+        string target = c.Stick.Length > 0 ? "VMBStick「" + c.Stick + "」" : "氣源點「" + c.Code + "」";
+        if (tee)
+        {
+            bool ok = InsertTee(sd, row, teeN, items, cols, chambers, TeeSourceChamber);
+            if (ok)
+                SetStatus(true, "已開Tee:複製第 " + row + " 列資料插入第 " + (row + 1) + "~" + (row + teeN) + " 列,並填入自動填寫內容與各自的 Tool Chamber;第 " + row + " 列也已填入自動填寫內容,Tool Chamber 為「" + TeeSourceChamber + "」"
+                    + (teeNote.Length > 0 ? "(" + teeNote + ")" : ",VMBStick 依序為 1~" + teeN) + "。列號已變動,請重新按 3 篩選。");
+            else
+                SetStatus(false, (teeErr.Length > 0 ? teeErr : "複製內容失敗")
+                    + "。請檢查第 " + (row + 1) + " 列附近;列號可能已變動,請重新按 3 篩選。");
+            return;
+        }
+
+        object cells = Xl.Get(sd.Ws, "Cells");
+        for (int i = 0; i < items.Count; i++) WriteText(cells, row, cols[i], items[i][1]);
+        SetStatus(true, "已寫入 " + target + " (第 " + row + " 列),共 " + items.Count + " 個欄位。");
+    }
+
+    // 某一列前面幾欄的內容 (用來確認插入列之後,原有資料有被往下推)
+    static string RowSig(object cells, int row, int lastCol)
+    {
+        StringBuilder sb = new StringBuilder();
+        for (int c = 1; c <= Math.Min(lastCol, 8); c++)
+            sb.Append(SheetData.Txt(Xl.Get(Xl.Get(cells, "Item", row, c), "Value2"))).Append('|');
+        return sb.ToString();
+    }
+
+    // 指定的列範圍是否整片空白
+    static bool RowsBlank(SheetData sd, object cells, int r1, int r2, int lastCol)
+    {
+        object rg = Xl.Call(sd.Ws, "Range", Xl.Get(cells, "Item", r1, 1), Xl.Get(cells, "Item", r2, lastCol));
+        object val = Xl.Get(rg, "Value2");
+        Array arr = val as Array;
+        if (arr == null) return SheetData.Txt(val).Length == 0;
+        int l0 = arr.GetLowerBound(0), l1 = arr.GetLowerBound(1);
+        for (int i = 0; i < arr.GetLength(0); i++)
+            for (int j = 0; j < arr.GetLength(1); j++)
+                if (SheetData.Txt(arr.GetValue(l0 + i, l1 + j)).Length > 0) return false;
+        return true;
+    }
+
+    // 開Tee:在選中列下方插入 n 列。
+    //  1) 複製選中列的資料 (不含「自動填寫」會填的欄位),貼到這 n 列
+    //  2) 「自動填寫」的內容填入這 n 列
+    //  3) 這 n 列的 VMBStick 依序填 1、2、3…
+    // 全程逐格處理 (不使用剪貼簿),最後逐欄讀回驗證。
+    bool InsertTee(SheetData sd, int row, int n, List<string[]> items, int[] itemCols, string[] chambers, string srcChamber)
+    {
+        teeErr = ""; teeNote = "";
+        object cells = Xl.Get(sd.Ws, "Cells");
+        int lastCol = sd.LastCol;
+
+        // 「自動填寫」會填的欄位:不複製來源列的內容
+        HashSet<int> skip = new HashSet<int>();
+        int cc;
+        foreach (string h in FillHeaders) if (sd.Find(h, out cc)) skip.Add(cc);
+        if (sd.Find("Supply Status", out cc)) skip.Add(cc);
+        foreach (int pc in sd.PipeCols) skip.Add(pc);
+        foreach (int ic in itemCols) skip.Add(ic);
+        int stickCol = sd.FindStick();
+        int chamberCol = sd.Need("Tool Chamber");
+        skip.Add(chamberCol);
+        if (stickCol <= 0) teeNote = "這個工作表沒有 VMBStick 欄,未填序號";
+
+        // 1) 讀取來源列
+        bool[] isF = new bool[lastCol + 1];
+        object[] srcV = new object[lastCol + 1];
+        string[] srcTxt = new string[lastCol + 1];
+        for (int col = 1; col <= lastCol; col++)
+        {
+            if (skip.Contains(col)) continue;
+            object sc = Xl.Get(cells, "Item", row, col);
+            isF[col] = Convert.ToBoolean(Xl.Get(sc, "HasFormula"));
+            srcV[col] = isF[col] ? Xl.Get(sc, "FormulaR1C1") : Xl.Get(sc, "Value2");
+            srcTxt[col] = SheetData.Txt(Xl.Get(sc, "Value2"));
+        }
+
+        // VMBStick 原本已有數值就沿用 (複製過來即可),只有空白時才依序填 1、2、3…
+        bool numberSticks = stickCol > 0 && srcTxt[stickCol].Length == 0;
+        if (stickCol > 0 && !numberSticks) teeNote = "VMBStick 原本已有數值,沿用不改";
+
+        // 2) 插入 n 列空白列 (格式沿用上一列,也就是來源列)。
+        //    篩選狀態下一次插入多列,只會插入「看得見」的列數,所以改成一次插一列,
+        //    而且一定要確認「原有的下一列確實被往下推」且「新列是空白」才會寫入,避免覆蓋原有資料。
+        string sig = RowSig(cells, row + 1, lastCol);
+        for (int k = 0; k < n; k++)
+            Xl.Method(Xl.Get(Xl.Get(cells, "Item", row + 1, 1), "EntireRow"), "Insert");
+        if (RowSig(cells, row + n + 1, lastCol) != sig || !RowsBlank(sd, cells, row + 1, row + n, lastCol))
+        {
+            teeErr = "插入列的結果不正確 (原有資料沒有被往下推,或新列不是空白),為避免覆蓋原有資料,已停止,沒有寫入任何內容";
+            SetPool(new List<Cand>());
+            ResetStage1();
+            updKey = "";
+            return false;
+        }
+
+        // 3) 逐列逐格:複製資料 -> 填 VMBStick 序號 -> 填自動填寫的內容
+        for (int i = 1; i <= n; i++)
+        {
+            for (int col = 1; col <= lastCol; col++)
+            {
+                if (skip.Contains(col)) continue;
+                object v = srcV[col];
+                string vs = v as string;
+                if (v == null || v is DBNull || (vs != null && vs.Length == 0)) continue;     // 新列本來就是空白
+                object dc = Xl.Get(cells, "Item", row + i, col);
+                if (isF[col]) Xl.Set(dc, "FormulaR1C1", v);
+                else
+                {
+                    if (vs != null && Regex.IsMatch(vs, @"^[\d\s/.:\-]+$")) v = "'" + vs;   // 避免文字被轉成日期或數字
+                    Xl.Set(dc, "Value2", v);
+                }
+            }
+            if (numberSticks) Xl.Set(Xl.Get(cells, "Item", row + i, stickCol), "Value2", (double)i);
+            for (int k = 0; k < items.Count; k++) WriteText(cells, row + i, itemCols[k], items[k][1]);
+            WriteText(cells, row + i, chamberCol, chambers[i - 1]);      // 各 Tee 自己的 Tool Chamber
+        }
+        for (int k = 0; k < items.Count; k++) WriteText(cells, row, itemCols[k], items[k][1]);   // 選中列也填入自動填寫的內容
+        WriteText(cells, row, chamberCol, srcChamber);                    // 選中列的 Tool Chamber 固定填 V.P
+
+        // 4) 逐欄讀回驗證 (公式欄位的結果可能因列而異,不比對)
+        List<int> bad = new List<int>();
+        for (int col = 1; col <= lastCol; col++)
+        {
+            if (skip.Contains(col) || isF[col] || (numberSticks && col == stickCol)) continue;
+            for (int i = 1; i <= n; i++)
+            {
+                string t = SheetData.Txt(Xl.Get(Xl.Get(cells, "Item", row + i, col), "Value2"));
+                if (t != srcTxt[col]) { bad.Add(col); break; }
+            }
+        }
+        if (numberSticks)
+        {
+            for (int i = 1; i <= n; i++)
+            {
+                string t = SheetData.Txt(Xl.Get(Xl.Get(cells, "Item", row + i, stickCol), "Value2"));
+                if (t != i.ToString(CultureInfo.InvariantCulture)) { bad.Add(stickCol); break; }
+            }
+        }
+        bool ok = bad.Count == 0;
+        if (!ok)
+        {
+            StringBuilder sb = new StringBuilder();
+            sb.Append("已插入 ").Append(n).Append(" 列,但有 ").Append(bad.Count).Append(" 欄內容與預期不一致:");
+            for (int k = 0; k < Math.Min(5, bad.Count); k++)
+            {
+                int col = bad[k];
+                string h = (col >= sd.C0 && col <= sd.LastCol) ? SheetData.Txt(sd.V[sd.HR - sd.R0, col - sd.C0]) : "";
+                if (k > 0) sb.Append("、");
+                sb.Append("第 ").Append(col).Append(" 欄");
+                if (h.Length > 0) sb.Append("「").Append(h.Replace("\n", " ")).Append("」");
+            }
+            if (bad.Count > 5) sb.Append(" 等");
+            try
+            {
+                int lo = Xl.Int(Xl.Get(Xl.Get(sd.Ws, "ListObjects"), "Count"));
+                bool prot = Convert.ToBoolean(Xl.Get(sd.Ws, "ProtectContents"));
+                if (lo > 0) sb.Append(";工作表含 ").Append(lo).Append(" 個 Excel 表格");
+                if (prot) sb.Append(";工作表有保護");
+            }
+            catch { }
+            teeErr = sb.ToString();
+        }
+
+        // 列號已位移:清掉舊的篩選結果,要求重新篩選
+        SetPool(new List<Cand>());
+        ResetStage1();
+        updKey = "";
+        return ok;
+    }
+
+    [DllImport("user32.dll")] static extern bool SetProcessDPIAware();
+
+    [STAThread]
+    static void Main()
+    {
+        try { SetProcessDPIAware(); } catch (Exception) { }
+        try
+        {
+            using (Graphics g0 = Graphics.FromHwnd(IntPtr.Zero)) Ui.S = Math.Max(1f, g0.DpiX / 96f);
+            string qs = Environment.GetEnvironmentVariable("QBSCALE");
+            if (qs != null) Ui.S = float.Parse(qs, CultureInfo.InvariantCulture);
+        }
+        catch (Exception) { }
+        Application.EnableVisualStyles();
+        Application.SetCompatibleTextRenderingDefault(false);
+        Application.Run(new MainForm());
+    }
+}

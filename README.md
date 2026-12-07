@@ -1,5 +1,53 @@
-# Book快速填寫工具
+# Quick book
 
-功能：快速填寫
+單一 `.exe` 的 Windows 小工具,連到**已開啟的 Excel**,協助 VMB 點位的篩選、找最近點、填寫與移動。
+不需要安裝,不連網路,不寫入檔案,只操作目前開啟的 Excel 與剪貼簿。
 
-版本：B1.13
+目前版本:**B 1.72**
+
+## 需求
+- Windows 10 / 11 (內建 .NET Framework 4.x)
+- 桌面版 Microsoft Excel (不支援網頁版、Mac 版)
+
+## 編譯
+雙擊 `build.bat`,會使用 Windows 內建的編譯器產生 `Quick_book.exe`,不需另外安裝任何東西。
+
+## 功能
+| 分頁 | 說明 |
+|---|---|
+| 篩選 | 依 VMB Scada Status、Tool Location (可略過) 先篩選並固定篩 Supply Status =「空」(Supply Status 空白也視為「空」);再選 VMB Area (可多選)、GAS Name (可打字篩選),輸入柱位 (例 `6/t`) 找出最近的 10 組閥箱 |
+| 自動填寫 | 選擇 VMBStick 決定列 (可打字篩選,或直接輸入 `VMB Code-VMBStick`,例如 `VB0111AAA_50s0-S5`,不必先篩選),填入 DEPT、Source /Tool Code、Tool Chamber、機台柱位、Tool Pressure、Tool Max Flow、EQ(K)、承商排點日期、排點廠商、Supply Status (預設「預排」),管線長度 (差值 + 12~16,取 4 的倍數)、ODD Date 等欄位。可勾選「開Tee」:複製選中列的資料 (不含自動填寫的欄位) 插入指定數量的列 (0、1 會警示),自動填寫的內容填入這些列,VMBStick 為空才依序填 1、2、3…。開Tee 時上方 Tool Chamber 不可填,改由每個 Tee 各自填一格,選中列的 Tool Chamber 固定填 `V.P` |
+| 機台點位資訊 | 依機台名稱或機台簡碼/別名篩選,可一次輸入多台 (逗號或換行分隔;名稱內的空白會保留,例如 SCOUT DX),列出 GAS Name 與 `VMB Code-VMBStick` 供複製 |
+| (自動填寫) 清除填寫 | 清空 Excel 選取列的自動填寫欄位,Supply Status 改回「空」 |
+| 更新點位 | 把來源點位的填寫資料移到另一個點位 (可打字篩選下拉選單),來源清空並將 Supply Status 改回「空」 |
+
+### 氣源點
+- `VB0316BB_40s0` 這類為**閥箱**內的點 (S1~S8,有些到 S10 以上),以 VMB Code 為一組
+- `[VMB][Submain]Code` 的 `A3-2-C4F8-L20-210m0-02-03` 視為 `210m`,是**單獨氣源點**(不在閥箱內),一個點就是一組
+
+- `A2-SF6-L40-p-01-27` 這類只看單獨的英文字母 (`p`),不看數字;例如柱位 `6/R` 對 `q` 差 10、對 `p` 差 20
+
+### 最近點的算法
+- 柱位 `6/t` 換算成 `60t`;`6.5/f`、`(65f0)` 都是 `65f`;VMB Code `VB0316BB_40s0` 換算成 `40s`
+- 差值 = 數字差 + 字母差 × 10 (例:`60t` 對 `40s` = 20 + 10 = 30)
+- 排序:差值小優先,其次剩餘 Stick 少的閥箱優先,取前 10 組
+
+## 管線長度欄 (只認這兩種標題,整格內容須相同,空白/換行/大小寫不拘)
+- `GC→VMB GC→VDB VDB→VMB VMB→VMB Stick→Tool Stick→R.B Stick→V.P Pipe Length(M)`
+- `VDB→VMB Stick→Tool Stick→R.B Stick→V.P Pipe Length (M)`
+
+## 欄位標題 (大小寫、空白不拘;支援兩層標題)
+| 欄位 | 也可以叫 |
+|---|---|
+| VMB Code | Take off or VMB、[VMB][Submain]Code |
+| VMBStick | Stick |
+| Source /Tool Code | EQ Name、Tool Code |
+| 機台簡碼 | CLOM、Micap_id |
+| VMB Scada Status、Tool Location、VMB Area、GAS Name、Supply Status | (沒有這些欄位時,篩選會略過) |
+
+## 禁用的 VMBStick
+`VE`、`V0`、`V1` 禁止使用:不會出現在篩選結果與選項中,不可填寫,也不可作為「更新點位」的目標。
+
+## 注意
+- 每次篩選會先清除工作表上原有的篩選,再重新套用。
+- 未經數位簽章,部分防毒軟體可能誤判。程式本身只操作已開啟的 Excel 與剪貼簿,不讀寫檔案、不改登錄檔、不連網路,也沒有任何原生 Windows 函式呼叫 (P/Invoke)。建議用 `build.bat` 在自己的電腦上以 Windows 內建的編譯器重新編譯,或請資訊人員審查原始碼後放行/簽署。

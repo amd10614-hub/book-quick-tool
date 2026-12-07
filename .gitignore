@@ -1,0 +1,5 @@
+# 編譯產物 (請用 GitHub Releases 發佈 exe)
+*.exe
+*.pdb
+bin/
+obj/
