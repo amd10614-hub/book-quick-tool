@@ -1,5 +1,5 @@
-# 編譯產物 (請用 GitHub Releases 發佈 exe)
-*.exe
+# 編譯產物 (exe 放在 releases/ 資料夾,每版一個)
+/*.exe
 *.pdb
 bin/
 obj/
