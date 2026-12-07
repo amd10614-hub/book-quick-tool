@@ -11,7 +11,7 @@ using System.Windows.Forms;
 [assembly: AssemblyTitle("Quick book")]
 [assembly: AssemblyProduct("Quick book")]
 [assembly: AssemblyDescription("Excel 輔助工具:VMB 點位的篩選、填寫與整理")]
-[assembly: AssemblyVersion("1.76.0.0")]
+[assembly: AssemblyVersion("1.77.0.0")]
 
 // ===== 以晚期繫結 (late binding) 控制執行中的 Excel,不需要安裝任何元件 =====
 static class Xl
@@ -2450,7 +2450,7 @@ class MainForm : Form
     Label lblPipe;
     const string NoChange = "(不變更)";
     const string DefaultSupply = "預排";   // 自動填寫分頁 Supply Status 的預設值
-    const string AppVersion = "B 1.76";     // 版本顯示 (視窗右上角),改版時修改這裡
+    const string AppVersion = "B 1.77";     // 版本顯示 (視窗右上角),改版時修改這裡
     TextBox tbToolQ, tbSupDate, tbSupTools;
     PdfDrawing pdf;                 // 匯入的單線圖
     List<string> pdfGases;          // 單線圖上的氣體 (GAS Name 只能選這些;null = 不限制)
@@ -2565,6 +2565,11 @@ class MainForm : Form
         lblVer.Cursor = Cursors.Hand;
         lblVer.Click += delegate { StartUpdateCheck(true); };       // 點版本號 = 立即檢查更新
         Shown += delegate { StartUpdateCheck(false); };             // 開啟後背景檢查一次 (失敗不打擾)
+        updTip = new ToolTip();
+        updTip.SetToolTip(lblVer, "點一下立即檢查更新");
+        updTimer = new Timer { Interval = 30000 };                  // 30 秒後再檢查一次 (開機時網路可能還沒好),之後每 20 分鐘一次
+        updTimer.Tick += delegate { updTimer.Interval = 20 * 60 * 1000; StartUpdateCheck(false); };
+        updTimer.Start();
 
         status = new StatusBanner { Location = new Point(8, 632), Size = new Size(456, 66), ForeColor = Color.DimGray };
         status.Text = "請先切換到資料所在的工作表。";
@@ -3114,7 +3119,7 @@ class MainForm : Form
         p.Controls.Add(clr);
         p.Controls.Add(new Label
         {
-            Text = "可直接把 PDF 拖進這個視窗匯入。匯入後會自動:\n1. 圖框的 TOOL ID 填入「自動填寫」的 Source /Tool Code,ODD 填入 ODD Date。\n2. 「篩選」頁的 VMB Area 預設為圖框的「區域/樓層」(可手動改選),並自動篩選 Supply Status 為空。\n3. 5. GAS Name 只能選「Special Gas」區域上的氣體。\n4. 選好氣體後,「自動填寫」會帶入該氣體的壓力/流量。",
+            Text = "可直接把 PDF 拖進這個視窗匯入。匯入後會自動:\n1. 圖框的 TOOL ID 填入「自動填寫」的 Source /Tool Code,ODD 填入 ODD Date。\n2. 「篩選」頁的 VMB Area 預設為圖框的「區域/樓層」(可手動改選),並自動篩選 Supply Status 為空。\n3. GAS Name 只能選「Special Gas」區域上的氣體。\n4. 選好氣體後,「自動填寫」會帶入該氣體的壓力/流量。",
             Location = new Point(12, 404), Size = new Size(378, 118), ForeColor = Color.DimGray, Font = new Font("Microsoft JhengHei UI", 8.5f)
         });
     }
@@ -5349,6 +5354,9 @@ class MainForm : Form
     // ---- 自動更新 (開啟時背景檢查 GitHub 上的 version.txt;有新版先詢問,同意才下載並重開) ----
     const string UpdBase = "https://raw.githubusercontent.com/amd10614-hub/book-quick-tool/main/";
     bool updBusy;
+    ToolTip updTip;
+    Timer updTimer;
+    string updDeclined = "";
 
     void StartUpdateCheck(bool manual)
     {
@@ -5363,6 +5371,8 @@ class MainForm : Form
                 using (System.Net.WebClient wc = new System.Net.WebClient())
                 {
                     wc.Encoding = Encoding.UTF8;
+                    wc.CachePolicy = new System.Net.Cache.RequestCachePolicy(System.Net.Cache.RequestCacheLevel.BypassCache);
+                    wc.Headers[System.Net.HttpRequestHeader.CacheControl] = "no-cache";
                     string t = wc.DownloadString(UpdBase + "version.txt?t=" + DateTime.UtcNow.Ticks);
                     string[] ln = t.Replace("\r", "").Split(new char[] { '\n' });
                     ver = ln[0].Trim();
@@ -5378,9 +5388,11 @@ class MainForm : Form
     void OnUpdateInfo(bool manual, string ver, string file, string err)
     {
         updBusy = false;
+        string when = DateTime.Now.ToString("HH:mm:ss");
         if (err != null || string.IsNullOrEmpty(ver) || string.IsNullOrEmpty(file))
         {
-            if (manual) MessageBox.Show(this, "無法檢查更新(請確認電腦可連到網路)。\n" + (err ?? ""), "檢查更新", MessageBoxButtons.OK, MessageBoxIcon.Information);
+            updTip.SetToolTip(lblVer, "上次檢查 " + when + " 失敗:" + (err ?? "版本檔內容不正確") + "\n點一下重新檢查");
+            if (manual) MessageBox.Show(this, "無法檢查更新(請確認電腦可連到網路)。\n" + (err ?? "版本檔內容不正確"), "檢查更新", MessageBoxButtons.OK, MessageBoxIcon.Information);
             return;
         }
         Version cur, nw;
@@ -5388,11 +5400,16 @@ class MainForm : Form
         catch (Exception) { return; }
         if (nw <= cur)
         {
+            lblVer.Text = AppVersion; lblVer.ForeColor = Ui.Muted;
+            updTip.SetToolTip(lblVer, "上次檢查 " + when + ":已是最新版\n點一下重新檢查");
             if (manual) MessageBox.Show(this, "目前已是最新版 (" + AppVersion + ")。", "檢查更新", MessageBoxButtons.OK, MessageBoxIcon.Information);
             return;
         }
+        lblVer.Text = "\u2191 " + ver; lblVer.ForeColor = Ui.Err;                 // 版本號位置顯示有新版
+        updTip.SetToolTip(lblVer, "有新版 " + ver + ",點一下更新");
+        if (!manual && updDeclined == ver) return;                                  // 選過「否」的版本,不再自動跳視窗
         if (MessageBox.Show(this, "有新版 " + ver + " (目前 " + AppVersion.Replace("B ", "") + ")。\n\n要現在更新嗎?\n會下載新版 exe 放在同一個資料夾,舊版會自動刪除,程式會自動重開。",
-            "Quick book 更新", MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes) return;
+            "Quick book 更新", MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes) { updDeclined = ver; return; }
         DoUpdate(ver, file);
     }
 
