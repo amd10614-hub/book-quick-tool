@@ -11,7 +11,7 @@ using System.Windows.Forms;
 [assembly: AssemblyTitle("Quick book")]
 [assembly: AssemblyProduct("Quick book")]
 [assembly: AssemblyDescription("Excel 輔助工具:VMB 點位的篩選、填寫與整理")]
-[assembly: AssemblyVersion("1.75.0.0")]
+[assembly: AssemblyVersion("1.76.0.0")]
 
 // ===== 以晚期繫結 (late binding) 控制執行中的 Excel,不需要安裝任何元件 =====
 static class Xl
@@ -1771,9 +1771,9 @@ class DropCard : Control
 // 步驟列:單線圖 → 篩選 → 自動填寫
 class StepBar : Control
 {
-    public static readonly string[] Steps = new string[] { "單線圖", "篩選", "自動填寫", "表單填入" };
+    public static readonly string[] Steps = new string[] { "單線圖", "篩選", "自動填寫", "表單填入", "機台點位資訊" };
     public int Current = -1;
-    public bool[] Done = new bool[4];
+    public bool[] Done = new bool[5];
     public event Action<int> StepClicked;
 
     public StepBar()
@@ -1782,7 +1782,7 @@ class StepBar : Control
         Cursor = Cursors.Hand;
     }
 
-    int StepWidth() { return Ui.P(100); }
+    int StepWidth() { return Math.Max(1, Width / Steps.Length); }      // 5 個步驟平均分配寬度,間距一致
 
     protected override void OnMouseClick(MouseEventArgs e)
     {
@@ -1799,11 +1799,11 @@ class StepBar : Control
         int w = StepWidth(), cy = Height / 2;
         for (int i = 0; i < Steps.Length; i++)
         {
-            int x = i * w + Ui.P(4);
+            int x = i * w + Ui.P(2);
             bool cur = i == Current, done = Done[i];
             if (i > 0)
-                using (Pen lp = new Pen(done || Done[i - 1] ? Ui.Teal : Ui.Line, 2)) g.DrawLine(lp, x - Ui.P(12), cy, x + Ui.P(2), cy);
-            Rectangle c = new Rectangle(x + Ui.P(4), cy - Ui.P(11), Ui.P(22), Ui.P(22));
+                using (Pen lp = new Pen(done || Done[i - 1] ? Ui.Teal : Ui.Line, 2)) g.DrawLine(lp, x - Ui.P(7), cy, x - Ui.P(1), cy);
+            Rectangle c = new Rectangle(x, cy - Ui.P(9), Ui.P(18), Ui.P(18));
             if (done || cur)
             {
                 using (SolidBrush b = new SolidBrush(done ? Ui.Teal : Color.White)) g.FillEllipse(b, c);
@@ -1814,11 +1814,11 @@ class StepBar : Control
                 using (SolidBrush b = new SolidBrush(Ui.Card)) g.FillEllipse(b, c);
                 using (Pen p = new Pen(Ui.Line, 2)) g.DrawEllipse(p, c);
             }
-            using (Font f = new Font("Microsoft JhengHei UI", 9f, FontStyle.Bold))
+            using (Font f = new Font("Microsoft JhengHei UI", 8f, FontStyle.Bold))
                 TextRenderer.DrawText(g, done ? "✓" : (i + 1).ToString(), f, c, done ? Color.White : (cur ? Ui.Teal : Ui.Muted),
                     TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPadding);
-            using (Font f = new Font("Microsoft JhengHei UI", 9.5f, cur ? FontStyle.Bold : FontStyle.Regular))
-                TextRenderer.DrawText(g, Steps[i], f, new Rectangle(c.Right + Ui.P(4), 0, w - Ui.P(34), Height), cur ? Ui.Txt : Ui.Muted,
+            using (Font f = new Font("Microsoft JhengHei UI", 8.5f, cur ? FontStyle.Bold : FontStyle.Regular))
+                TextRenderer.DrawText(g, Steps[i], f, new Rectangle(c.Right + Ui.P(3), 0, w - Ui.P(24), Height), cur ? Ui.Txt : Ui.Muted,
                     TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPadding);
         }
     }
@@ -2450,7 +2450,7 @@ class MainForm : Form
     Label lblPipe;
     const string NoChange = "(不變更)";
     const string DefaultSupply = "預排";   // 自動填寫分頁 Supply Status 的預設值
-    const string AppVersion = "B 1.75";     // 版本顯示 (視窗右上角),改版時修改這裡
+    const string AppVersion = "B 1.76";     // 版本顯示 (視窗右上角),改版時修改這裡
     TextBox tbToolQ, tbSupDate, tbSupTools;
     PdfDrawing pdf;                 // 匯入的單線圖
     List<string> pdfGases;          // 單線圖上的氣體 (GAS Name 只能選這些;null = 不限制)
@@ -2523,7 +2523,7 @@ class MainForm : Form
         ClientSize = new Size(472, 736);
         TopMost = true;
 
-        stepBar = new StepBar { Location = new Point(8, 6), Size = new Size(400, 34) };
+        stepBar = new StepBar { Location = new Point(8, 6), Size = new Size(456, 34) };
         Controls.Add(stepBar);
         tabs = new TabControlEx { Location = new Point(8, 44), Size = new Size(456, 580), DrawMode = TabDrawMode.OwnerDrawFixed, ItemSize = new Size(72, 30), SizeMode = TabSizeMode.Fixed, Padding = new Point(6, 4) };
         tabs.DrawItem += DrawTab;
@@ -2541,7 +2541,7 @@ class MainForm : Form
         tabs.TabPages.Add(tpC);
         foreach (TabPage tp0 in tabs.TabPages) { tp0.UseVisualStyleBackColor = false; tp0.BackColor = Ui.Bg; }
         Controls.Add(tabs);
-        stepBar.StepClicked += delegate (int i) { tabs.SelectedIndex = i == 3 ? 5 : i; };
+        stepBar.StepClicked += delegate (int i) { tabs.SelectedIndex = i == 3 ? 5 : (i == 4 ? 3 : i); };
         BuildFilterTab(tpF);
         BuildFillTab(tpA);
         BuildPointsTab(tpP);
@@ -2557,7 +2557,7 @@ class MainForm : Form
         lblVer = new Label
         {
             Text = AppVersion, AutoSize = false, TextAlign = ContentAlignment.MiddleRight,
-            Location = new Point(410, 12), Size = new Size(54, 22),
+            Location = new Point(410, 706), Size = new Size(54, 22),
             ForeColor = Ui.Muted, BackColor = Color.Transparent
         };
         Controls.Add(lblVer);
@@ -2652,11 +2652,12 @@ class MainForm : Form
     {
         if (stepBar == null) return;
         int ti = tabs.SelectedIndex;
-        stepBar.Current = ti < 3 ? ti : (ti == 5 ? 3 : -1);
+        stepBar.Current = ti < 3 ? ti : (ti == 5 ? 3 : (ti == 3 ? 4 : -1));
         stepBar.Done[0] = pdf != null;
         stepBar.Done[1] = stage1Done;
         stepBar.Done[2] = false;
         stepBar.Done[3] = form != null;
+        stepBar.Done[4] = false;
         stepBar.Invalidate();
     }
 
