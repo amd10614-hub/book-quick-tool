@@ -11,7 +11,7 @@ using System.Windows.Forms;
 [assembly: AssemblyTitle("Quick book")]
 [assembly: AssemblyProduct("Quick book")]
 [assembly: AssemblyDescription("Excel 輔助工具:VMB 點位的篩選、填寫與整理")]
-[assembly: AssemblyVersion("1.72.0.0")]
+[assembly: AssemblyVersion("1.73.0.0")]
 
 // ===== 以晚期繫結 (late binding) 控制執行中的 Excel,不需要安裝任何元件 =====
 static class Xl
@@ -2426,7 +2426,7 @@ class MainForm : Form
     Label lblPipe;
     const string NoChange = "(不變更)";
     const string DefaultSupply = "預排";   // 自動填寫分頁 Supply Status 的預設值
-    const string AppVersion = "B 1.72";     // 版本顯示 (視窗右上角),改版時修改這裡
+    const string AppVersion = "B 1.73";     // 版本顯示 (視窗右上角),改版時修改這裡
     TextBox tbToolQ, tbSupDate, tbSupTools;
     PdfDrawing pdf;                 // 匯入的單線圖
     List<string> pdfGases;          // 單線圖上的氣體 (GAS Name 只能選這些;null = 不限制)
@@ -2537,6 +2537,9 @@ class MainForm : Form
         };
         Controls.Add(lblVer);
         lblVer.BringToFront();
+        lblVer.Cursor = Cursors.Hand;
+        lblVer.Click += delegate { StartUpdateCheck(true); };       // 點版本號 = 立即檢查更新
+        Shown += delegate { StartUpdateCheck(false); };             // 開啟後背景檢查一次 (失敗不打擾)
 
         status = new StatusBanner { Location = new Point(8, 632), Size = new Size(456, 66), ForeColor = Color.DimGray };
         status.Text = "請先切換到資料所在的工作表。";
@@ -5144,11 +5147,111 @@ class MainForm : Form
         return ok;
     }
 
+    // ---- 自動更新 (開啟時背景檢查 GitHub 上的 version.txt;有新版先詢問,同意才下載並重開) ----
+    const string UpdBase = "https://raw.githubusercontent.com/amd10614-hub/book-quick-tool/main/";
+    bool updBusy;
+
+    void StartUpdateCheck(bool manual)
+    {
+        if (updBusy) return;
+        updBusy = true;
+        System.Threading.ThreadPool.QueueUserWorkItem(delegate
+        {
+            string ver = null, file = null, err = null;
+            try
+            {
+                System.Net.ServicePointManager.SecurityProtocol = (System.Net.SecurityProtocolType)3072 | System.Net.SecurityProtocolType.Tls;
+                using (System.Net.WebClient wc = new System.Net.WebClient())
+                {
+                    wc.Encoding = Encoding.UTF8;
+                    string t = wc.DownloadString(UpdBase + "version.txt?t=" + DateTime.UtcNow.Ticks);
+                    string[] ln = t.Replace("\r", "").Split(new char[] { '\n' });
+                    ver = ln[0].Trim();
+                    file = ln.Length > 1 ? ln[1].Trim() : "";
+                }
+            }
+            catch (Exception ex) { err = ex.Message; }
+            try { BeginInvoke(new MethodInvoker(delegate { OnUpdateInfo(manual, ver, file, err); })); }
+            catch (Exception) { updBusy = false; }
+        });
+    }
+
+    void OnUpdateInfo(bool manual, string ver, string file, string err)
+    {
+        updBusy = false;
+        if (err != null || string.IsNullOrEmpty(ver) || string.IsNullOrEmpty(file))
+        {
+            if (manual) MessageBox.Show(this, "無法檢查更新(請確認電腦可連到網路)。\n" + (err ?? ""), "檢查更新", MessageBoxButtons.OK, MessageBoxIcon.Information);
+            return;
+        }
+        Version cur, nw;
+        try { cur = new Version(AppVersion.Replace("B ", "").Trim()); nw = new Version(ver); }
+        catch (Exception) { return; }
+        if (nw <= cur)
+        {
+            if (manual) MessageBox.Show(this, "目前已是最新版 (" + AppVersion + ")。", "檢查更新", MessageBoxButtons.OK, MessageBoxIcon.Information);
+            return;
+        }
+        if (MessageBox.Show(this, "有新版 " + ver + " (目前 " + AppVersion.Replace("B ", "") + ")。\n\n要現在更新嗎?\n會下載新版 exe 放在同一個資料夾,舊版會自動刪除,程式會自動重開。",
+            "Quick book 更新", MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes) return;
+        DoUpdate(ver, file);
+    }
+
+    void DoUpdate(string ver, string file)
+    {
+        try
+        {
+            string self = Application.ExecutablePath;
+            string dir = System.IO.Path.GetDirectoryName(self);
+            string name = System.IO.Path.GetFileName(file);                       // 只取檔名,避免路徑
+            if (!name.EndsWith(".exe", StringComparison.OrdinalIgnoreCase)) throw new Exception("版本檔格式不正確");
+            string target = System.IO.Path.Combine(dir, name);
+            if (string.Equals(target, self, StringComparison.OrdinalIgnoreCase)) target = System.IO.Path.Combine(dir, "Quick book " + ver + ".exe");
+            string tmp = target + ".download";
+            Cursor = Cursors.WaitCursor;
+            byte[] data;
+            System.Net.ServicePointManager.SecurityProtocol = (System.Net.SecurityProtocolType)3072 | System.Net.SecurityProtocolType.Tls;
+            using (System.Net.WebClient wc = new System.Net.WebClient())
+                data = wc.DownloadData(UpdBase + "releases/" + Uri.EscapeDataString(file) + "?t=" + DateTime.UtcNow.Ticks);
+            Cursor = Cursors.Default;
+            if (data.Length < 100000 || data[0] != 0x4D || data[1] != 0x5A) throw new Exception("下載的檔案不完整");
+            System.IO.File.WriteAllBytes(tmp, data);
+            string fv = System.Diagnostics.FileVersionInfo.GetVersionInfo(tmp).FileVersion ?? "";
+            if (!fv.StartsWith(ver + ".", StringComparison.Ordinal) && fv != ver)
+            {
+                System.IO.File.Delete(tmp);
+                throw new Exception("下載的版本 (" + fv + ") 與預期的 " + ver + " 不符");
+            }
+            if (System.IO.File.Exists(target)) System.IO.File.Delete(target);
+            System.IO.File.Move(tmp, target);
+            System.Diagnostics.ProcessStartInfo psi = new System.Diagnostics.ProcessStartInfo(target, "--replace \"" + self + "\"");
+            psi.WorkingDirectory = dir;
+            System.Diagnostics.Process.Start(psi);
+            Application.Exit();
+        }
+        catch (Exception ex)
+        {
+            Cursor = Cursors.Default;
+            MessageBox.Show(this, "更新失敗,目前版本仍可繼續使用。\n" + ex.Message + "\n\n可到 https://github.com/amd10614-hub/book-quick-tool/tree/main/releases 手動下載。",
+                "Quick book 更新", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+        }
+    }
+
     [DllImport("user32.dll")] static extern bool SetProcessDPIAware();
 
     [STAThread]
-    static void Main()
+    static void Main(string[] args)
     {
+        // 更新後由新版啟動:等舊版結束後把它刪掉
+        if (args != null && args.Length >= 2 && args[0] == "--replace")
+        {
+            string old = args[1];
+            for (int i = 0; i < 25; i++)
+            {
+                try { if (System.IO.File.Exists(old)) System.IO.File.Delete(old); break; }
+                catch (Exception) { System.Threading.Thread.Sleep(400); }
+            }
+        }
         try { SetProcessDPIAware(); } catch (Exception) { }
         try
         {
