@@ -11,7 +11,7 @@ using System.Windows.Forms;
 [assembly: AssemblyTitle("Quick book")]
 [assembly: AssemblyProduct("Quick book")]
 [assembly: AssemblyDescription("Excel 輔助工具:VMB 點位的篩選、填寫與整理")]
-[assembly: AssemblyVersion("1.77.0.0")]
+[assembly: AssemblyVersion("1.78.0.0")]
 
 // ===== 以晚期繫結 (late binding) 控制執行中的 Excel,不需要安裝任何元件 =====
 static class Xl
@@ -53,6 +53,7 @@ class SheetData
     public object App, Ws;
     public int R0, C0, NR, NC, HR, TopHR, LastRow, LastCol;   // HR=最下面的標題列 (資料從下一列開始),TopHR=最上面的標題列
     public object[,] V;
+    public string BookName = "";
     public Dictionary<string, int> Col = new Dictionary<string, int>();
     public const string PipeHeader = "Pipe Length(M)";   // 實際標題是一整格含換行的長文字,以關鍵字比對
     public List<int> PipeCols = new List<int>();         // 標題符合下列指定格式的管線長度欄
@@ -151,6 +152,7 @@ class SheetData
         SheetData sd = new SheetData();
         sd.App = Xl.App();
         sd.Ws = ws != null ? ws : Xl.Get(sd.App, "ActiveSheet");
+        try { sd.BookName = Convert.ToString(Xl.Get(Xl.Get(sd.App, "ActiveWorkbook"), "Name")); } catch (Exception) { }
         object used = Xl.Get(sd.Ws, "UsedRange");
         sd.R0 = Xl.Int(Xl.Get(used, "Row"));
         sd.C0 = Xl.Int(Xl.Get(used, "Column"));
@@ -2450,7 +2452,7 @@ class MainForm : Form
     Label lblPipe;
     const string NoChange = "(不變更)";
     const string DefaultSupply = "預排";   // 自動填寫分頁 Supply Status 的預設值
-    const string AppVersion = "B 1.77";     // 版本顯示 (視窗右上角),改版時修改這裡
+    const string AppVersion = "B 1.78";     // 版本顯示 (視窗右上角),改版時修改這裡
     TextBox tbToolQ, tbSupDate, tbSupTools;
     PdfDrawing pdf;                 // 匯入的單線圖
     List<string> pdfGases;          // 單線圖上的氣體 (GAS Name 只能選這些;null = 不限制)
@@ -3482,6 +3484,7 @@ class MainForm : Form
         lvPts.Columns.Add("GAS Name", 76);
         lvPts.Columns.Add("氣源點 (VMB Code-VMBStick,可複製)", 180);
         lvPts.DoubleClick += delegate { Run(delegate { CopyPts(false); }); };
+        lvPts.SelectedIndexChanged += delegate { UpdateMailPreview(); };
         lvPts.KeyDown += delegate (object s, KeyEventArgs e)
         { if (e.Control && e.KeyCode == Keys.C) { e.SuppressKeyPress = true; Run(delegate { CopyPts(false); }); } };
         p.Controls.Add(lvPts);
@@ -3572,19 +3575,108 @@ class MainForm : Form
         SetStatus(true, "已複製" + label + " (" + text.Split(new char[] { ';' }).Length + " 位),可直接貼到信件。");
     }
 
-    // 信件資料:優先用匯入的表單 (圖框),沒有就用單線圖
-    class MailData { public string Micap = "", Tool = "", Pos = "", Bay = "", Odd = "", Area = "", Dept = "", Book = ""; }
+    // ---- 從 Excel (Book) 讀信件需要的資料:篩選機台點位時順便記下 ----
+    class PtsInfo { public string Key = "", Tool = "", Micap = "", Pos = "", Odd = "", Dept = "", Sched = "", Area = ""; }
+    List<PtsInfo> ptsInfo = new List<PtsInfo>();
+    string ptsBook = "";
+
+    // 日期:Excel 的日期可能是序號 (46309) 或文字 (2026/10/14、261014)
+    static string XlDate(string v)
+    {
+        v = (v ?? "").Trim();
+        if (v.Length == 0) return "";
+        double d;
+        if (double.TryParse(v, NumberStyles.Float, CultureInfo.InvariantCulture, out d) && d > 30000 && d < 80000)
+            return DateTime.FromOADate(d).ToString("yyyy/MM/dd", CultureInfo.InvariantCulture);
+        Match m = Regex.Match(v, @"(\d{4})\s*[/\-.]\s*(\d{1,2})\s*[/\-.]\s*(\d{1,2})");
+        if (m.Success) return m.Groups[1].Value + "/" + int.Parse(m.Groups[2].Value).ToString("00") + "/" + int.Parse(m.Groups[3].Value).ToString("00");
+        m = Regex.Match(v, @"^(\d{2})(\d{2})(\d{2})$");
+        if (m.Success) return "20" + m.Groups[1].Value + "/" + m.Groups[2].Value + "/" + m.Groups[3].Value;
+        return v;
+    }
+
+    void CollectMailInfo(SheetData sd, List<int> hitRows, int cField)
+    {
+        try
+        {
+            ptsBook = sd.BookName ?? "";
+            int cSrc, cMic, cPos, cOdd, cDept, cSch, cLoc, cArea;
+            sd.Find("Source /Tool Code", out cSrc); sd.Find("CLOM", out cMic); sd.Find("機台柱位", out cPos);
+            sd.Find("ODD Date", out cOdd); sd.Find("DEPT", out cDept); sd.Find("承商排點日期", out cSch);
+            sd.Find("Tool Location", out cLoc); sd.Find("VMB Area", out cArea);
+            ptsInfo = new List<PtsInfo>();
+            foreach (int r in hitRows)
+            {
+                string tool = sd.Cell(r, cSrc > 0 ? cSrc : cField), key = sd.Cell(r, cField);
+                PtsInfo pi = null;
+                foreach (PtsInfo q in ptsInfo) if (q.Tool == tool) { pi = q; break; }
+                if (pi == null) { pi = new PtsInfo(); pi.Tool = tool; ptsInfo.Add(pi); }
+                if (pi.Key.Length == 0) pi.Key = key;
+                if (pi.Micap.Length == 0) pi.Micap = sd.Cell(r, cMic);
+                if (pi.Pos.Length == 0) pi.Pos = sd.Cell(r, cPos);
+                if (pi.Odd.Length == 0) pi.Odd = XlDate(sd.Cell(r, cOdd));
+                if (pi.Dept.Length == 0) pi.Dept = sd.Cell(r, cDept);
+                if (pi.Sched.Length == 0) pi.Sched = XlDate(sd.Cell(r, cSch));
+                if (pi.Area.Length == 0)
+                    foreach (int c in new int[] { cLoc, cArea })
+                    {
+                        Match am = Regex.Match(sd.Cell(r, c), @"A\d+-\d+[A-Za-z]?", RegexOptions.IgnoreCase);
+                        if (am.Success) { pi.Area = am.Value.ToUpper(); break; }
+                    }
+            }
+        }
+        catch (Exception) { }
+        UpdateMailPreview();
+    }
+
+    // 還沒篩選過、但已知機台 (表單/單線圖) 時,自動去 Excel 找一次
+    void LoadMailInfoFor(string tool)
+    {
+        try
+        {
+            SheetData sd = SheetData.Load(null);
+            int cSrc = sd.Need("Source /Tool Code");
+            List<int> hr, ht; int[] tc; List<string> vals;
+            MatchTerms(sd, cSrc, new List<string> { tool }, true, out hr, out ht, out tc, out vals);
+            if (hr.Count > 0) CollectMailInfo(sd, hr, cSrc);
+        }
+        catch (Exception) { }
+    }
+
+    // 目前要用哪一台的 Excel 資料:清單選取的那一列優先,否則第一台
+    PtsInfo PickPtsInfo()
+    {
+        if (ptsInfo.Count == 0) return null;
+        if (lvPts != null && lvPts.SelectedItems.Count > 0)
+        {
+            string k = lvPts.SelectedItems[0].SubItems[0].Text;
+            foreach (PtsInfo q in ptsInfo) if (q.Key == k || q.Tool == k) return q;
+        }
+        return ptsInfo[0];
+    }
+
+    // 信件資料:這次篩選讀到的 Excel 優先,不足的由匯入的表單 (圖框)、單線圖補
+    class MailData { public string Micap = "", Tool = "", Pos = "", Bay = "", Odd = "", Area = "", Dept = "", Book = "", Sched = "", Src = ""; }
 
     MailData GetMailData()
     {
         MailData m = new MailData();
+        PtsInfo px = PickPtsInfo();
+        if (px != null)
+        {
+            m.Tool = px.Tool; m.Micap = px.Micap; m.Pos = px.Pos; m.Odd = px.Odd; m.Dept = px.Dept; m.Area = px.Area; m.Sched = px.Sched;
+            m.Book = ptsBook; m.Src = "Excel";
+        }
         if (form != null)
         {
-            m.Micap = form.Pick("Micap No.", "Micap_id", "MICAP_ID");
-            m.Tool = form.Pick("LOCATION_ID", "EQ Name"); if (m.Tool.Length == 0) m.Tool = form.Tool;
-            m.Pos = form.Pick("\u67f1\u4f4d"); m.Bay = form.Pick("BAY\u4f4d", "Bay ID");
-            m.Odd = form.Pick("\u6703\u52d8\u65e5\u671f", "MiCAP ODD");
-            m.Area = form.Pick("\u5340\u57df", "Location"); m.Dept = form.Pick("AREA/DEPT", "Area");
+            if (m.Micap.Length == 0) m.Micap = form.Pick("Micap No.", "Micap_id", "MICAP_ID");
+            if (m.Tool.Length == 0) { m.Tool = form.Pick("LOCATION_ID", "EQ Name"); if (m.Tool.Length == 0) m.Tool = form.Tool; }
+            if (m.Pos.Length == 0) { m.Pos = form.Pick("\u67f1\u4f4d"); m.Bay = form.Pick("BAY\u4f4d", "Bay ID"); }
+            else if (m.Bay.Length == 0 && string.Equals(m.Tool, form.Pick("LOCATION_ID", "EQ Name"), StringComparison.OrdinalIgnoreCase)) m.Bay = form.Pick("BAY\u4f4d", "Bay ID");
+            if (m.Odd.Length == 0) m.Odd = form.Pick("\u6703\u52d8\u65e5\u671f", "MiCAP ODD");
+            if (m.Area.Length == 0) m.Area = form.Pick("\u5340\u57df", "Location");
+            if (m.Dept.Length == 0) m.Dept = form.Pick("AREA/DEPT", "Area");
+            if (m.Src.Length == 0) m.Src = "表單";
         }
         if (pdf != null)
         {
@@ -3594,7 +3686,8 @@ class MainForm : Form
             if (m.Area.Length == 0) m.Area = pdf.AreaCode;
             if (m.Dept.Length == 0) m.Dept = pdf.Dept;
         }
-        if (bookFile != null) m.Book = bookFile.FileName;
+        if (m.Book.Length == 0 && bookFile != null) m.Book = bookFile.FileName;
+        if (m.Src.Length == 0 && pdf != null) m.Src = "單線圖";
         return m;
     }
 
@@ -3621,6 +3714,11 @@ class MainForm : Form
             if (dm.Success) d8 = dm.Groups[1].Value + int.Parse(dm.Groups[2].Value).ToString("00") + int.Parse(dm.Groups[3].Value).ToString("00");
         }
         catch (Exception) { }
+        if (d8.Length == 0)
+        {
+            Match sm = Regex.Match(m.Sched, @"(\d{4})/(\d{2})/(\d{2})");
+            if (sm.Success) d8 = sm.Groups[1].Value + sm.Groups[2].Value + sm.Groups[3].Value;
+        }
         if (d8.Length == 0) { Match bm = Regex.Match(book, @"_(\d{8})$"); if (bm.Success && m.Book.Length > 0) d8 = bm.Groups[1].Value; }
         if (d8.Length == 0) { miss.Add("承商排點日期"); d8 = "\u3010日期\u3011"; }
         book = Regex.Replace(book, @"_\d{8}$", "") + "_" + d8;
@@ -3656,12 +3754,24 @@ class MainForm : Form
     void UpdateMailPreview()
     {
         if (lblMail == null) return;
-        try { string sj, bd, ms; BuildMail(out sj, out bd, out ms); lblMail.Text = "標題:" + sj; }
+        try
+        {
+            string sj, bd, ms; BuildMail(out sj, out bd, out ms);
+            MailData md = GetMailData();
+            lblMail.Text = (md.Src.Length > 0 ? "[" + md.Src + ":" + md.Tool + "] " : "") + sj;
+        }
         catch (Exception) { lblMail.Text = ""; }
     }
 
     void CopyMailText(bool subjectOnly)
     {
+        if (ptsInfo.Count == 0)                                    // 還沒篩選過:用表單/單線圖的機台自動去 Excel 找
+        {
+            string t0 = form != null ? form.Pick("LOCATION_ID", "EQ Name") : "";
+            if (t0.Length == 0 && form != null) t0 = form.Tool;
+            if (t0.Length == 0 && pdf != null) t0 = pdf.Tool;
+            if (t0.Length > 0) LoadMailInfoFor(t0);
+        }
         string sj, bd, ms;
         BuildMail(out sj, out bd, out ms);
         Clipboard.SetText(subjectOnly ? sj : bd);
@@ -4043,6 +4153,7 @@ class MainForm : Form
             lvPts.Items.Add(new ListViewItem(new string[] { sd.Cell(r, cField), hasGas ? sd.Cell(r, cGas) : "", combined }));
         }
         lvPts.EndUpdate();
+        CollectMailInfo(sd, hitRows, cField);
 
         string name = PtsFieldNames[fi];
         List<string> missing = new List<string>();
