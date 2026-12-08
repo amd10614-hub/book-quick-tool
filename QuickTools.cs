@@ -11,7 +11,7 @@ using System.Windows.Forms;
 [assembly: AssemblyTitle("Quick book")]
 [assembly: AssemblyProduct("Quick book")]
 [assembly: AssemblyDescription("Excel 輔助工具:VMB 點位的篩選、填寫與整理")]
-[assembly: AssemblyVersion("1.81.0.0")]
+[assembly: AssemblyVersion("1.82.0.0")]
 
 // ===== 以晚期繫結 (late binding) 控制執行中的 Excel,不需要安裝任何元件 =====
 static class Xl
@@ -2474,7 +2474,7 @@ class MainForm : Form
     Label lblPipe;
     const string NoChange = "(不變更)";
     const string DefaultSupply = "預排";   // 自動填寫分頁 Supply Status 的預設值
-    const string AppVersion = "B 1.81";     // 版本顯示 (視窗右上角),改版時修改這裡
+    const string AppVersion = "B 1.82";     // 版本顯示 (視窗右上角),改版時修改這裡
     TextBox tbToolQ, tbSupDate, tbSupTools;
     PdfDrawing pdf;                 // 匯入的單線圖
     List<string> pdfGases;          // 單線圖上的氣體 (GAS Name 只能選這些;null = 不限制)
@@ -3924,6 +3924,7 @@ class MainForm : Form
     {
         string ka = K(PdfDrawing.GasAlias(a)), kb = K(PdfDrawing.GasAlias(b));
         if (ka.Length == 0 || kb.Length == 0) return false;
+        if (GasBaseEq(a, b)) return true;
         return ka == kb || (ka.Length >= 2 && kb.Length >= 2 && (ka.Contains(kb) || kb.Contains(ka)));
     }
 
@@ -4471,9 +4472,8 @@ class MainForm : Form
     // 氣體名稱去掉括號註記後比對:單線圖的 HF = Book 的 HF(5N)、2%H2/Ar = 2%H2/Ar(EUV);PH2 = AH2
     static string GasBase(string g)
     {
-        string t = PdfDrawing.GasAlias(g ?? "");
-        t = Regex.Replace(t, @"[\(\uff08][^\)\uff09]*[\)\uff09]", "");
-        return K(t);
+        string t = Regex.Replace(g ?? "", @"[\(\uff08][^\)\uff09]*[\)\uff09]", "");
+        return K(PdfDrawing.GasAlias(t));
     }
     static bool GasBaseEq(string a, string b) { return string.Equals(a ?? "", b ?? "", StringComparison.OrdinalIgnoreCase) || (GasBase(a).Length > 0 && GasBase(a) == GasBase(b)); }
     bool PdfHasGas(string bookGas)
