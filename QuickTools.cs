@@ -11,7 +11,7 @@ using System.Windows.Forms;
 [assembly: AssemblyTitle("Quick book")]
 [assembly: AssemblyProduct("Quick book")]
 [assembly: AssemblyDescription("Excel 輔助工具:VMB 點位的篩選、填寫與整理")]
-[assembly: AssemblyVersion("1.87.0.0")]
+[assembly: AssemblyVersion("1.88.0.0")]
 
 // ===== 以晚期繫結 (late binding) 控制執行中的 Excel,不需要安裝任何元件 =====
 static class Xl
@@ -3034,7 +3034,7 @@ class MainForm : Form
     Label lblPipe;
     const string NoChange = "(不變更)";
     const string DefaultSupply = "預排";   // 自動填寫分頁 Supply Status 的預設值
-    const string AppVersion = "B 1.87";     // 版本顯示 (視窗右上角),改版時修改這裡
+    const string AppVersion = "B 1.88";     // 版本顯示 (視窗右上角),改版時修改這裡
     TextBox tbToolQ, tbSupDate, tbSupTools;
     PdfDrawing pdf;                 // 匯入的單線圖
     List<string> pdfGases;          // 單線圖上的氣體 (GAS Name 只能選這些;null = 不限制)
@@ -3327,8 +3327,15 @@ class MainForm : Form
         };
         p.Controls.Add(clear); p.Controls.Add(reload); p.Controls.Add(copy);
 
-        p.Controls.Add(L("最近 10 組閥箱 (差值小優先、其次剩餘少的)", 12, 322));
-        lbCand = new ListBox { Location = new Point(12, 344), Size = new Size(378, 156), IntegralHeight = false, Font = new Font("Microsoft JhengHei UI", 9f) };
+        lblCand = L("最近 10 組閥箱 (差值小優先、其次剩餘少的)", 12, 322);
+        lblCand.AutoSize = false; lblCand.Size = new Size(424, 20);
+        p.Controls.Add(lblCand);
+        btnCandUp = new RoundButton { Text = "上10組", Location = new Point(346, 344), Size = new Size(90, 34), Enabled = false };
+        btnCandUp.Click += delegate { ShowCandPage(candPage - 1); };
+        btnCandDown = new RoundButton { Text = "下10組", Location = new Point(346, 384), Size = new Size(90, 34), Enabled = false };
+        btnCandDown.Click += delegate { ShowCandPage(candPage + 1); };
+        p.Controls.Add(btnCandUp); p.Controls.Add(btnCandDown);
+        lbCand = new ListBox { Location = new Point(12, 344), Size = new Size(328, 156), IntegralHeight = false, Font = new Font("Microsoft JhengHei UI", 9f) };
         lbCand.SelectedIndexChanged += delegate
         {
             if (suppressSelect) return;
@@ -3366,6 +3373,8 @@ class MainForm : Form
             if (c == null) return;
             suppressSelect = true;
             lbCand.SelectedIndex = -1;
+            int gi = candRanked.IndexOf(c.Grp);
+            if (gi >= 0 && gi / 10 != candPage) ShowCandPage(gi / 10, false);      // 選的閥箱在別頁:翻到那一頁
             for (int i = 0; i < lbCand.Items.Count; i++)
                 if (object.ReferenceEquals(lbCand.Items[i], c.Grp)) { lbCand.SelectedIndex = i; break; }
             suppressSelect = false;
@@ -5588,6 +5597,8 @@ class MainForm : Form
         cbStick.Text = "";
         stickBusy = false;
         lbCand.Items.Clear();
+        candRanked = new List<Group>(); btnCandUp.Enabled = false; btnCandDown.Enabled = false;
+        lblCand.Text = "最近 10 組閥箱 (差值小優先、其次剩餘少的)";
         suppressSelect = false;
         UpdatePipePreview();
     }
@@ -5749,6 +5760,7 @@ class MainForm : Form
         ranked.Sort(Group.CmpPriority);
         List<Group> shown = ranked.GetRange(0, Math.Min(10, ranked.Count));
         int topCount = shown.Count;
+        candRanked = ranked; candPage = 0;
 
         // 填寫分頁的 VMBStick 選單順序:顯示的 10 組 -> 其餘依距離 -> 無法解析距離的
         List<Cand> ordered = new List<Cand>();
@@ -5759,16 +5771,35 @@ class MainForm : Form
 
         if (shown.Count == 0) { SetStatus(false, "已篩選 " + matched + " 筆,但氣源點代碼都無法得知是幾柱 (例如 " + firstNoPos + "),不計算差值,未列入最近清單。可在「自動填寫」頁的 VMBStick 選單自行選擇。"); return; }
 
-        suppressSelect = true;
-        foreach (Group g in shown) lbCand.Items.Add(g);
-        suppressSelect = false;
-        lbCand.SelectedIndex = 0;   // 會同步選好第一個 Stick,並讓 Excel 跳到該列
+        ShowCandPage(0);   // 會同步選好第一個 Stick,並讓 Excel 跳到該列
         Group best = shown[0];
         string defStick = best.Sticks[0].Stick.Length > 0 ? best.Sticks[0].Stick : best.Sticks[0].Code;
         if (best.Single)
             SetStatus(true, "已篩選 " + matched + " 筆、" + glist.Count + " 組" + "。首選:" + best.Code + " (差值 " + best.Dist + ",單獨氣源點)。已帶入自動填寫頁 VMBStick 預設:" + defStick + noPosNote);
         else
             SetStatus(true, "已篩選 " + matched + " 筆、" + glist.Count + " 組" + "。首選:" + best.Code + " (差值 " + best.Dist + "),剩 " + best.Sticks.Count + " 個,已用 " + best.Used + "/" + best.Total + "。已帶入自動填寫頁 VMBStick 預設:" + defStick + noPosNote);
+    }
+
+    Label lblCand; Button btnCandUp, btnCandDown;
+    List<Group> candRanked = new List<Group>();
+    int candPage = 0;
+
+    // 最近的閥箱每次顯示 10 組;單獨氣源點很多時,用「上10組 / 下10組」翻頁看別的閥箱
+    void ShowCandPage(int page) { ShowCandPage(page, true); }
+    void ShowCandPage(int page, bool select)
+    {
+        int n = candRanked.Count, pages = Math.Max(1, (n + 9) / 10);
+        if (page < 0) page = 0;
+        if (page >= pages) page = pages - 1;
+        candPage = page;
+        suppressSelect = true;
+        lbCand.Items.Clear();
+        for (int i = page * 10; i < Math.Min(n, page * 10 + 10); i++) lbCand.Items.Add(candRanked[i]);
+        suppressSelect = false;
+        btnCandUp.Enabled = page > 0; btnCandDown.Enabled = page < pages - 1;
+        lblCand.Text = n == 0 ? "最近 10 組閥箱 (差值小優先、其次剩餘少的)"
+            : "最近閥箱 第 " + (page * 10 + 1) + "~" + Math.Min(n, page * 10 + 10) + " 組 / 共 " + n + " 組 (差值小優先)";
+        if (select && lbCand.Items.Count > 0) lbCand.SelectedIndex = 0;
     }
 
     void GoToStick(Cand c)
