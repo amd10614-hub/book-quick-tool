@@ -70,3 +70,6 @@
 
 ## 1.85
 - Mail 資訊:只匯入 Book (沒有表單/單線圖/Excel 篩選) 時,也會從 Book 讀 Micap (CLOM / Micap ID / MICAP NO.)、柱位、ODD、DEPT、排點日期。
+
+## 1.86
+- 氣源點代碼括號寫法 (例 A1-C4F8-L40-m.5-01-13(85m0)) 視為 85/M,計算差值。

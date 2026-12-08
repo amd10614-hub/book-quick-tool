@@ -11,7 +11,7 @@ using System.Windows.Forms;
 [assembly: AssemblyTitle("Quick book")]
 [assembly: AssemblyProduct("Quick book")]
 [assembly: AssemblyDescription("Excel 輔助工具:VMB 點位的篩選、填寫與整理")]
-[assembly: AssemblyVersion("1.85.0.0")]
+[assembly: AssemblyVersion("1.86.0.0")]
 
 // ===== 以晚期繫結 (late binding) 控制執行中的 Excel,不需要安裝任何元件 =====
 static class Xl
@@ -3034,7 +3034,7 @@ class MainForm : Form
     Label lblPipe;
     const string NoChange = "(不變更)";
     const string DefaultSupply = "預排";   // 自動填寫分頁 Supply Status 的預設值
-    const string AppVersion = "B 1.85";     // 版本顯示 (視窗右上角),改版時修改這裡
+    const string AppVersion = "B 1.86";     // 版本顯示 (視窗右上角),改版時修改這裡
     TextBox tbToolQ, tbSupDate, tbSupTools;
     PdfDrawing pdf;                 // 匯入的單線圖
     List<string> pdfGases;          // 單線圖上的氣體 (GAS Name 只能選這些;null = 不限制)
@@ -5268,6 +5268,14 @@ class MainForm : Form
     {
         num = 0; let = 'a'; single = false; noNum = false;
         code = code.Trim();
+        Match pm = Regex.Match(code, @"[\(\uff08]\s*(\d+)\s*([A-Za-z])\d*\s*[\)\uff09]\s*$");     // 括號寫法:A1-C4F8-L40-m.5-01-13(85m0) -> 85m (= 85/M)
+        if (pm.Success)
+        {
+            num = int.Parse(pm.Groups[1].Value);
+            let = char.ToLowerInvariant(pm.Groups[2].Value[0]);
+            single = Regex.IsMatch(code.Substring(0, pm.Index), @"-");
+            return true;
+        }
         int u = code.LastIndexOfAny(new char[] { '_', ' ', '\u3000' });      // 底線或空白都可分隔,例:VB0316BB_40s0、A3VB0602AA 90f0
         if (u >= 0)
         {
@@ -5305,6 +5313,7 @@ class MainForm : Form
         return false;
     }
 
+    public static bool ParseCodeExPub(string c, out int n, out char l, out bool s, out bool nn) { return ParseCodeEx(c, out n, out l, out s, out nn); }
     static bool ParseCode(string code, out int num, out char let)
     { bool s, nn; return ParseCodeEx(code, out num, out let, out s, out nn); }
 
