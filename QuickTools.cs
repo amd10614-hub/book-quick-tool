@@ -11,7 +11,7 @@ using System.Windows.Forms;
 [assembly: AssemblyTitle("Quick book")]
 [assembly: AssemblyProduct("Quick book")]
 [assembly: AssemblyDescription("Excel 輔助工具:VMB 點位的篩選、填寫與整理")]
-[assembly: AssemblyVersion("1.92.0.0")]
+[assembly: AssemblyVersion("1.93.0.0")]
 
 // ===== 以晚期繫結 (late binding) 控制執行中的 Excel,不需要安裝任何元件 =====
 static class Xl
@@ -3044,7 +3044,7 @@ class MainForm : Form
     Label lblPipe;
     const string NoChange = "(不變更)";
     const string DefaultSupply = "預排";   // 自動填寫分頁 Supply Status 的預設值
-    const string AppVersion = "B 1.92";     // 版本顯示 (視窗右上角),改版時修改這裡
+    const string AppVersion = "B 1.93";     // 版本顯示 (視窗右上角),改版時修改這裡
     TextBox tbToolQ, tbSupDate, tbSupTools;
     PdfDrawing pdf;                 // 匯入的單線圖
     List<string> pdfGases;          // 單線圖上的氣體 (GAS Name 只能選這些;null = 不限制)
@@ -5771,7 +5771,6 @@ class MainForm : Form
         ranked.Sort(Group.CmpPriority);
         List<Group> shown = ranked.GetRange(0, Math.Min(10, ranked.Count));
         int topCount = shown.Count;
-        candRanked = ranked; candPage = 0;
 
         // 填寫分頁的 VMBStick 選單順序:顯示的 10 組 -> 其餘依距離 -> 無法解析距離的
         List<Cand> ordered = new List<Cand>();
@@ -5782,6 +5781,7 @@ class MainForm : Form
 
         if (shown.Count == 0) { SetStatus(false, "已篩選 " + matched + " 筆,但氣源點代碼都無法得知是幾柱 (例如 " + firstNoPos + "),不計算差值,未列入最近清單。可在「自動填寫」頁的 VMBStick 選單自行選擇。"); return; }
 
+        candRanked = ranked; candPage = 0;      // 要在 SetPool 之後設定 (SetPool 會清掉清單)
         ShowCandPage(0);   // 會同步選好第一個 Stick,並讓 Excel 跳到該列
         Group best = shown[0];
         string defStick = best.Sticks[0].Stick.Length > 0 ? best.Sticks[0].Stick : best.Sticks[0].Code;
