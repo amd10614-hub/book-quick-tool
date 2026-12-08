@@ -11,7 +11,7 @@ using System.Windows.Forms;
 [assembly: AssemblyTitle("Quick book")]
 [assembly: AssemblyProduct("Quick book")]
 [assembly: AssemblyDescription("Excel 輔助工具:VMB 點位的篩選、填寫與整理")]
-[assembly: AssemblyVersion("1.86.0.0")]
+[assembly: AssemblyVersion("1.87.0.0")]
 
 // ===== 以晚期繫結 (late binding) 控制執行中的 Excel,不需要安裝任何元件 =====
 static class Xl
@@ -3034,7 +3034,7 @@ class MainForm : Form
     Label lblPipe;
     const string NoChange = "(不變更)";
     const string DefaultSupply = "預排";   // 自動填寫分頁 Supply Status 的預設值
-    const string AppVersion = "B 1.86";     // 版本顯示 (視窗右上角),改版時修改這裡
+    const string AppVersion = "B 1.87";     // 版本顯示 (視窗右上角),改版時修改這裡
     TextBox tbToolQ, tbSupDate, tbSupTools;
     PdfDrawing pdf;                 // 匯入的單線圖
     List<string> pdfGases;          // 單線圖上的氣體 (GAS Name 只能選這些;null = 不限制)
@@ -3830,7 +3830,7 @@ class MainForm : Form
         PdfDrawing d;
         try { d = PdfDrawing.Load(path); }
         catch (Exception ex) { SetStatus(false, "讀取單線圖失敗:" + ex.Message); return; }
-        pdf = d; lastFlowKey = "";
+        pdf = d; lastFlowKey = ""; chamIdx.Clear();
         lvPdf.Items.Clear();
         foreach (PdfGroup g in d.Groups)
             lvPdf.Items.Add(new ListViewItem(new string[] { g.Gas, g.PipeSize, g.Code, g.PF + (g.PFAlt.Length > 0 ? " (另有 " + g.PFAlt + ")" : ""), g.ChamberId }));
@@ -3981,12 +3981,37 @@ class MainForm : Form
 
     void ClearPdf()
     {
-        pdf = null; pdfGases = null; lastFlowKey = "";
+        pdf = null; pdfGases = null; lastFlowKey = ""; chamIdx.Clear();
         lvPdf.Items.Clear();
         lblPdfInfo.Text = "尚未匯入單線圖。";
         pdfCard.FileName = ""; pdfCard.Invalidate();
         if (stage1Done) UpdateGasList();
         SetStatus(true, "已清除單線圖,GAS Name 恢復為全部可選。");
+    }
+
+    Dictionary<string, int> chamIdx = new Dictionary<string, int>();
+    static int ChamberCount(List<PdfGroup> gs)
+    {
+        List<string> d = new List<string>();
+        foreach (PdfGroup g in gs) { string k = K(g.Chamber); if (k.Length > 0 && !d.Contains(k)) d.Add(k); }
+        return d.Count;
+    }
+
+    // 寫入成功後:這個氣體若在圖上有多個 TPOC,換下一個 (PM3 → PM4 …)
+    void AdvanceChamber()
+    {
+        try
+        {
+            if (pdf == null || fcGas == null || fcGas.Value == null) return;
+            string gas = fcGas.Value.Split(new char[] { '\u0001' })[0];
+            List<PdfGroup> gs = new List<PdfGroup>();
+            foreach (PdfGroup g in pdf.Groups) if (GasBaseEq(g.Gas, gas)) gs.Add(g);
+            if (gs.Count < 2 || ChamberCount(gs) < 2) return;
+            int idx; chamIdx.TryGetValue(K(gas), out idx);
+            chamIdx[K(gas)] = idx + 1;
+            ApplyPdfFlow(true);
+        }
+        catch (Exception) { }
     }
 
     // 依「篩選」頁選的氣體,把單線圖上的壓力/流量帶入「自動填寫」
@@ -4001,8 +4026,16 @@ class MainForm : Form
         if (gs.Count == 0) return;
         PdfGroup pick = gs[0];
         string stk = cbStick != null ? cbStick.Text : "";
-        foreach (PdfGroup g in gs) if (stk.Length > 0 && stk.IndexOf(g.Code, StringComparison.OrdinalIgnoreCase) >= 0) { pick = g; break; }
-        string key = gas + "|" + pick.Code;
+        bool byCode = false;
+        foreach (PdfGroup g in gs) if (stk.Length > 0 && g.Code.Length > 0 && stk.IndexOf(g.Code, StringComparison.OrdinalIgnoreCase) >= 0) { pick = g; byCode = true; break; }
+        // 同一個氣體在圖上有好幾個 TPOC (例:PM3、PM4):依序輪流,每寫入一次就換下一個
+        int slot = 0;
+        if (!byCode && ChamberCount(gs) > 1)
+        {
+            int idx; chamIdx.TryGetValue(K(gas), out idx);
+            slot = idx % gs.Count; pick = gs[slot];
+        }
+        string key = gas + "|" + pick.Code + "|" + pick.ChamberId + "|" + pick.Chamber;
         if (!force && key == lastFlowKey) return;
         lastFlowKey = key;
         if (pick.Pressure.Length == 0) return;
@@ -4010,7 +4043,8 @@ class MainForm : Form
         fb[5].Text = pick.Flow;
         if (pick.Chamber.Length > 0) fb[2].Text = pick.Chamber;
         SetStatus(true, "單線圖 " + pick.Gas + " " + pick.PipeSize + ":壓力 " + pick.Pressure + " / 流量 " + pick.Flow
-            + "(已帶入自動填寫)" + (gs.Count > 1 ? "。此氣體在圖上有 " + gs.Count + " 組 (不同管徑),目前用 " + pick.PipeSize + " 這組。" : ""));
+            + "(已帶入自動填寫)" + (!byCode && ChamberCount(gs) > 1 ? "。此氣體在圖上有 " + gs.Count + " 個 TPOC,現在是第 " + (slot + 1) + " 個:" + pick.Chamber + " (寫入一次後換下一個)。"
+                : gs.Count > 1 ? "。此氣體在圖上有 " + gs.Count + " 組 (不同管徑),目前用 " + pick.PipeSize + " 這組。" : ""));
     }
 
     // ===== 機台點位資訊 =====
@@ -6093,6 +6127,9 @@ class MainForm : Form
         object cells = Xl.Get(sd.Ws, "Cells");
         for (int i = 0; i < items.Count; i++) WriteText(cells, row, cols[i], items[i][1]);
         SetStatus(true, "已寫入 " + target + " (第 " + row + " 列),共 " + items.Count + " 個欄位。");
+        string before = fb[2].Text;
+        AdvanceChamber();
+        if (fb[2].Text != before) SetStatus(true, "已寫入 " + target + " (第 " + row + " 列),共 " + items.Count + " 個欄位。Tool Chamber 已換成下一個 TPOC:" + fb[2].Text + "。");
     }
 
     // 某一列前面幾欄的內容 (用來確認插入列之後,原有資料有被往下推)
