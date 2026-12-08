@@ -1,2 +1,2 @@
-1.79
-Quick book 1.79.exe
+1.80
+Quick book 1.80.exe

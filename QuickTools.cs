@@ -11,7 +11,7 @@ using System.Windows.Forms;
 [assembly: AssemblyTitle("Quick book")]
 [assembly: AssemblyProduct("Quick book")]
 [assembly: AssemblyDescription("Excel 輔助工具:VMB 點位的篩選、填寫與整理")]
-[assembly: AssemblyVersion("1.79.0.0")]
+[assembly: AssemblyVersion("1.80.0.0")]
 
 // ===== 以晚期繫結 (late binding) 控制執行中的 Excel,不需要安裝任何元件 =====
 static class Xl
@@ -2463,7 +2463,7 @@ class MainForm : Form
     Label lblPipe;
     const string NoChange = "(不變更)";
     const string DefaultSupply = "預排";   // 自動填寫分頁 Supply Status 的預設值
-    const string AppVersion = "B 1.79";     // 版本顯示 (視窗右上角),改版時修改這裡
+    const string AppVersion = "B 1.80";     // 版本顯示 (視窗右上角),改版時修改這裡
     TextBox tbToolQ, tbSupDate, tbSupTools;
     PdfDrawing pdf;                 // 匯入的單線圖
     List<string> pdfGases;          // 單線圖上的氣體 (GAS Name 只能選這些;null = 不限制)
@@ -3344,7 +3344,7 @@ class MainForm : Form
                 {
                     bool has = false;
                     foreach (string[] r in avail)
-                        if (Eq(r[3], gname) && (match.Count == 0 || InList(match, r[2]))) { has = true; break; }
+                        if (GasBaseEq(r[3], gname) && (match.Count == 0 || InList(match, r[2]))) { has = true; break; }
                     if (!has) missing.Add(gname);
                 }
                 if (missing.Count > 0) note += " 這些氣體在 Book 沒有空位:" + string.Join("、", missing.ToArray()) + "。";
@@ -3391,7 +3391,7 @@ class MainForm : Form
         if (gv == null) return;
         string gas = gv.Split(new char[] { '\u0001' })[0];
         List<PdfGroup> gs = new List<PdfGroup>();
-        foreach (PdfGroup g in pdf.Groups) if (Eq(g.Gas, gas)) gs.Add(g);
+        foreach (PdfGroup g in pdf.Groups) if (GasBaseEq(g.Gas, gas)) gs.Add(g);
         if (gs.Count == 0) return;
         PdfGroup pick = gs[0];
         string stk = cbStick != null ? cbStick.Text : "";
@@ -4433,6 +4433,21 @@ class MainForm : Form
         return sb.ToString();
     }
 
+    // 氣體名稱去掉括號註記後比對:單線圖的 HF = Book 的 HF(5N)、2%H2/Ar = 2%H2/Ar(EUV);PH2 = AH2
+    static string GasBase(string g)
+    {
+        string t = PdfDrawing.GasAlias(g ?? "");
+        t = Regex.Replace(t, @"[\(\uff08][^\)\uff09]*[\)\uff09]", "");
+        return K(t);
+    }
+    static bool GasBaseEq(string a, string b) { return string.Equals(a ?? "", b ?? "", StringComparison.OrdinalIgnoreCase) || (GasBase(a).Length > 0 && GasBase(a) == GasBase(b)); }
+    bool PdfHasGas(string bookGas)
+    {
+        if (pdfGases == null) return true;
+        foreach (string g in pdfGases) if (GasBaseEq(g, bookGas)) return true;
+        return false;
+    }
+
     static bool InList(List<string> list, string v)
     {
         foreach (string x in list) if (Eq(x, v)) return true;
@@ -4452,7 +4467,7 @@ class MainForm : Form
             if (sc != null && !Eq(r[0], sc)) continue;
             if (lo != null && !Eq(r[1], lo)) continue;
             if (areaSel.Count > 0 && !InList(areaSel, r[2])) continue;
-            if (pdfGases != null && !InList(pdfGases, r[3])) continue;      // 匯入單線圖後,只能選單線圖上有的氣體
+            if (pdfGases != null && !PdfHasGas(r[3])) continue;      // 匯入單線圖後,只能選單線圖上有的氣體
             gases.Add(r[3]);
         }
         fcGas.Cb.Enabled = true;
