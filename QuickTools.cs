@@ -11,7 +11,7 @@ using System.Windows.Forms;
 [assembly: AssemblyTitle("Quick book")]
 [assembly: AssemblyProduct("Quick book")]
 [assembly: AssemblyDescription("Excel 輔助工具:VMB 點位的篩選、填寫與整理")]
-[assembly: AssemblyVersion("1.93.0.0")]
+[assembly: AssemblyVersion("1.94.0.0")]
 
 // ===== 以晚期繫結 (late binding) 控制執行中的 Excel,不需要安裝任何元件 =====
 static class Xl
@@ -2555,7 +2555,10 @@ class UsageFile
         Dictionary<string, byte[]> zz = SgForm.ReadZip(path);
         if (!zz.ContainsKey("xl/workbook.xml")) return false;
         foreach (System.Xml.XmlNode n in SgForm.Xml(zz["xl/workbook.xml"]).GetElementsByTagName("sheet"))
-            if (((System.Xml.XmlElement)n).GetAttribute("name").Replace(" ", "").Contains("變更說明")) return true;
+            {
+                string k = ((System.Xml.XmlElement)n).GetAttribute("name").Replace(" ", "");
+                if (k == "使用率變更說明" || k == "使用率(A3)變更說明" || k == "變更說明(A3-2)") return true;     // Book 也有一頁叫「變更說明」,所以要完全相同才算
+            }
         return false;
     }
 
@@ -2574,9 +2577,7 @@ class UsageFile
             else if (k == "使用率(A3)變更說明") { u.Family = "A3"; u.LogSheet = n; }
             else if (k == "變更說明(A3-2)") { u.Family = "A3-2"; u.LogSheet = n; }
         }
-        if (u.Family.Length == 0)
-            foreach (string n in u.sheetNames) if (n.Replace(" ", "").Contains("變更說明")) { u.LogSheet = n; u.Family = n.Contains("A3-2") ? "A3-2" : n.Contains("A3") ? "A3" : "A1A2"; break; }
-        if (u.Family.Length == 0) throw new Exception("這個檔案裡找不到「變更說明」分頁。");
+        if (u.Family.Length == 0) throw new Exception("這不是使用率檔 (找不到「使用率變更說明」「使用率(A3)變更說明」「變更說明(A3-2)」分頁)。");
         if (u.Family == "A1A2") { u.cDate = 2; u.cTool = 3; u.cGas = 5; u.cLoc = 6; u.cDesc = 7; }
         else { u.cDate = 1; u.cTool = 2; u.cGas = 4; u.cLoc = 5; u.cDesc = 6; }
         if (u.z.ContainsKey("xl/sharedStrings.xml"))
@@ -3044,7 +3045,7 @@ class MainForm : Form
     Label lblPipe;
     const string NoChange = "(不變更)";
     const string DefaultSupply = "預排";   // 自動填寫分頁 Supply Status 的預設值
-    const string AppVersion = "B 1.93";     // 版本顯示 (視窗右上角),改版時修改這裡
+    const string AppVersion = "B 1.94";     // 版本顯示 (視窗右上角),改版時修改這裡
     TextBox tbToolQ, tbSupDate, tbSupTools;
     PdfDrawing pdf;                 // 匯入的單線圖
     List<string> pdfGases;          // 單線圖上的氣體 (GAS Name 只能選這些;null = 不限制)
