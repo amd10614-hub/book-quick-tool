@@ -11,7 +11,7 @@ using System.Windows.Forms;
 [assembly: AssemblyTitle("Quick book")]
 [assembly: AssemblyProduct("Quick book")]
 [assembly: AssemblyDescription("Excel 輔助工具:VMB 點位的篩選、填寫與整理")]
-[assembly: AssemblyVersion("1.80.0.0")]
+[assembly: AssemblyVersion("1.81.0.0")]
 
 // ===== 以晚期繫結 (late binding) 控制執行中的 Excel,不需要安裝任何元件 =====
 static class Xl
@@ -738,7 +738,7 @@ class PdfGroup
 
 class PdfDrawing
 {
-    public string Tool = "", Odd = "", AreaCode = "", Floor = "", FileName = "", Dept = "", Eq = "", Pos = "", Micap = "";
+    public string Tool = "", Odd = "", AreaCode = "", Floor = "", FileName = "", Dept = "", Eq = "", Pos = "", Micap = "", Bay = "";
     public List<PdfGroup> Groups = new List<PdfGroup>();
     public List<PdfRun> Runs = new List<PdfRun>();
     public static PdfDrawing Last;
@@ -1236,6 +1236,17 @@ class PdfDrawing
                 if (q != r && Math.Abs(q.Y - r.Y) <= r.Size * 0.7 && q.X > r.X && Regex.IsMatch(q.Text.Trim(), @"^\d{5,}$"))
                     if (best == null || q.X < best.X) best = q;
             if (best != null) Micap = best.Text.Trim();
+        }
+        // Bay 位:「Bay」標籤右邊同一列的代號 (例如 209W、P11E、D09)
+        foreach (PdfRun r in Runs)
+        {
+            if (Bay.Length > 0) break;
+            if (!string.Equals(r.Text.Trim(), "Bay", StringComparison.OrdinalIgnoreCase)) continue;
+            PdfRun best = null;
+            foreach (PdfRun q in Runs)
+                if (q != r && Math.Abs(q.Y - r.Y) <= r.Size * 0.9 && q.X > r.X && Regex.IsMatch(q.Text.Trim(), @"^[A-Za-z0-9]{2,6}$"))
+                    if (best == null || q.X < best.X) best = q;
+            if (best != null) Bay = best.Text.Trim().ToUpper();
         }
         // AREA/DEPT、PHASE/EQ(K)、柱位
         Dept = RightOf("AREA/DEPT"); Eq = RightOf("PHASE/EQ(K)");
@@ -2463,7 +2474,7 @@ class MainForm : Form
     Label lblPipe;
     const string NoChange = "(不變更)";
     const string DefaultSupply = "預排";   // 自動填寫分頁 Supply Status 的預設值
-    const string AppVersion = "B 1.80";     // 版本顯示 (視窗右上角),改版時修改這裡
+    const string AppVersion = "B 1.81";     // 版本顯示 (視窗右上角),改版時修改這裡
     TextBox tbToolQ, tbSupDate, tbSupTools;
     PdfDrawing pdf;                 // 匯入的單線圖
     List<string> pdfGases;          // 單線圖上的氣體 (GAS Name 只能選這些;null = 不限制)
@@ -3332,8 +3343,12 @@ class MainForm : Form
                             if (tok.Length > 0 && d.AreaCode.StartsWith(tok + "-", StringComparison.OrdinalIgnoreCase)) byArea.Add(it);
                         }
                     if (d.Floor.Length > 0)
-                        foreach (string it in byArea)
-                            if (Regex.IsMatch(it, "(?<!\\d)" + Regex.Escape(d.Floor) + @"(?!\d)", RegexOptions.IgnoreCase)) match.Add(it);
+                        foreach (string fl in FloorTargets(d.Floor))                // 依序嘗試:L50 → L40、L30 → L20、L10、原樓層
+                        {
+                            foreach (string it in byArea)
+                                if (Regex.IsMatch(it, "(?<!\\d)" + Regex.Escape(fl) + @"(?!\d)", RegexOptions.IgnoreCase)) match.Add(it);
+                            if (match.Count > 0) break;
+                        }
                     if (match.Count == 0) match = byArea;
                 }
                 mcArea.SetSelected(match);
@@ -3354,6 +3369,17 @@ class MainForm : Form
         tabs.SelectedIndex = 1;
         SetStatus(true, "已匯入單線圖:TOOL ID " + d.Tool + "、ODD " + d.Odd + "、" + d.AreaCode + "/" + d.Floor + ",氣體 " + pdfGases.Count + " 種。已篩選 Supply Status 為空。" + note);
         try { ApplyPdfFlow(false); } catch (Exception) { }
+    }
+
+    // 單線圖樓層 → Book 的 VMB Area 樓層 (Port 點的位置):L50 的 port 在 L40/L30;L30 的 port 在 L20/L10
+    static List<string> FloorTargets(string floor)
+    {
+        List<string> l = new List<string>();
+        string f = (floor ?? "").Trim().ToUpper();
+        if (f == "L50") { l.Add("L40"); l.Add("L30"); }
+        else if (f == "L30") { l.Add("L20"); l.Add("L10"); }
+        if (f.Length > 0) l.Add(f);
+        return l;
     }
 
     // AREA/DEPT → DEPT:A1/A2 用簡稱 (DF/CVD/DE),其他區域去掉「F16」只留部門名稱
@@ -3698,6 +3724,9 @@ class MainForm : Form
             if (m.Area.Length == 0) m.Area = pdf.AreaCode;
             if (m.Dept.Length == 0) m.Dept = pdf.Dept;
         }
+        if (m.Bay.Length == 0 && pdf != null && (m.Tool.Length == 0 || string.Equals(m.Tool, pdf.Tool, StringComparison.OrdinalIgnoreCase))) m.Bay = pdf.Bay;
+        Match pb = Regex.Match(m.Pos, @"^(.*?)\s*[\(\uff08]\s*(.+?)\s*[\)\uff09]$");      // Excel 柱位若已寫成 6/B(209W) 就拆開
+        if (pb.Success) { m.Pos = pb.Groups[1].Value; if (m.Bay.Length == 0) m.Bay = pb.Groups[2].Value; }
         if (m.Book.Length == 0 && bookFile != null) m.Book = bookFile.FileName;
         if (m.Src.Length == 0 && pdf != null) m.Src = "單線圖";
         return m;
@@ -3707,7 +3736,7 @@ class MainForm : Form
     {
         string n = System.IO.Path.GetFileNameWithoutExtension(fileName ?? "");
         n = Regex.Replace(n, @"^[0-9a-fA-F]{8}-(?=[A-Za-z])", "");                    // 去掉上傳時加的前綴
-        n = Regex.Replace(n, @"_(\d{8})$", "~$1").Replace("_", " ").Replace("~", "_");  // A3-SG_TAKE_OFF_BOOK_20261014 -> A3-SG TAKE OFF BOOK_20261014
+        n = Regex.Replace(n, @"_(\d{8}(?:-\d+)?)$", "~$1").Replace("_", " ").Replace("~", "_");  // A3-SG_TAKE_OFF_BOOK_20261014 -> A3-SG TAKE OFF BOOK_20261014
         return n;
     }
 
@@ -3717,8 +3746,8 @@ class MainForm : Form
         MailData m = GetMailData();
         List<string> miss = new List<string>();
         string book = BookTitle(m.Book);
-        if (book.Length == 0) { miss.Add("Book"); book = (Regex.IsMatch(m.Area, @"^A3-2", RegexOptions.IgnoreCase) ? "A3-2-SG" : "A3-SG") + " TAKE OFF BOOK_00000000"; }
-        // 標題的日期 = 「自動填寫」頁填的承商排點日期 (沒填才用 Book 檔名上的日期)
+        string area = (m.Area ?? "").ToUpper();
+        // 排點日期 (「自動填寫」頁、Excel 承商排點日期):Book 檔名沒有日期時才用
         string d8 = "";
         try
         {
@@ -3726,34 +3755,40 @@ class MainForm : Form
             if (dm.Success) d8 = dm.Groups[1].Value + int.Parse(dm.Groups[2].Value).ToString("00") + int.Parse(dm.Groups[3].Value).ToString("00");
         }
         catch (Exception) { }
-        if (d8.Length == 0)
+        if (d8.Length == 0) { Match sm = Regex.Match(m.Sched, @"(\d{4})/(\d{2})/(\d{2})"); if (sm.Success) d8 = sm.Groups[1].Value + sm.Groups[2].Value + sm.Groups[3].Value; }
+        if (book.Length == 0)
         {
-            Match sm = Regex.Match(m.Sched, @"(\d{4})/(\d{2})/(\d{2})");
-            if (sm.Success) d8 = sm.Groups[1].Value + sm.Groups[2].Value + sm.Groups[3].Value;
+            miss.Add("Book");
+            string fam0 = Regex.IsMatch(area, @"^A3-2") ? "A3-2-SG" : Regex.IsMatch(area, @"^A[12](?!\d)") ? "A1A2-SG" : "A3-SG";
+            book = fam0 + " TAKE OFF BOOK";
         }
-        if (d8.Length == 0) { Match bm = Regex.Match(book, @"_(\d{8})$"); if (bm.Success && m.Book.Length > 0) d8 = bm.Groups[1].Value; }
-        if (d8.Length == 0) { miss.Add("承商排點日期"); d8 = "\u3010日期\u3011"; }
-        book = Regex.Replace(book, @"_\d{8}$", "") + "_" + d8;
-        string dept = Regex.Replace(m.Dept.Trim(), @"^F\d+[A-Za-z]?\s+", "");
-        if (dept.Length == 0) { miss.Add("AREA/DEPT"); dept = "\u88fd\u7a0b"; }
+        if (!Regex.IsMatch(book, @"_\d{8}")) book += "_" + (d8.Length > 0 ? d8 : "\u3010日期\u3011");
+        string dept = MapDept(m.Dept ?? "", area);
+        if (dept.Length == 0) { miss.Add("AREA/DEPT"); dept = "\u3010DEPT\u3011"; }
         string micap = m.Micap, tool = m.Tool, odd = m.Odd;
         if (micap.Length == 0) { miss.Add("Micap No."); micap = "\u3010Micap\u3011"; }
         if (tool.Length == 0) { miss.Add("機台"); tool = "\u3010機台\u3011"; }
         if (odd.Length == 0) { miss.Add("ODD"); odd = "\u3010ODD\u3011"; }
         string pos = m.Pos;
         if (pos.Length == 0) { miss.Add("柱位"); pos = "\u3010柱位\u3011"; }
-        else if (m.Bay.Length > 0) pos += "(" + m.Bay + ")";
+        if (m.Bay.Length > 0) pos += "(" + m.Bay + ")"; else if (m.Pos.Length > 0) miss.Add("Bay位");
 
         int kind = cbMail.SelectedIndex;                 // 0 預排、1 修改、2 確認
+        // 標題依 Book 種類:A3-2 = 排點規則說明_DEPT*1 + 預排確認(2A/2B);A3 = 排點規則說明_DEPT*1;A1A2 = 只有 Book 名稱;確認信只有 Book 名稱
         subject = book;
         if (kind != 2)
         {
-            subject += " \u6392\u9ede\u898f\u5247\u8aaa\u660e_" + dept + "*1";
-            Match a = Regex.Match(m.Area + " " + book, @"A3-(2[A-Za-z])", RegexOptions.IgnoreCase);
-            if (Regex.IsMatch(book, @"^A3-2-") || a.Success)
+            bool a32 = Regex.IsMatch(book, @"^A3-2", RegexOptions.IgnoreCase);
+            bool a12 = Regex.IsMatch(book, @"^A1A2", RegexOptions.IgnoreCase) || (!a32 && Regex.IsMatch(book, @"^A[12](?!\d)", RegexOptions.IgnoreCase));
+            if (!a12)
             {
-                string sfx = a.Success ? a.Groups[1].Value.ToUpper() : "2?";
-                subject += " \u9810\u6392\u78ba\u8a8d(" + sfx + ")";
+                subject += " \u6392\u9ede\u898f\u5247\u8aaa\u660e_" + dept + "*1";
+                if (a32)
+                {
+                    Match a = Regex.Match(area, @"A3-(2[A-Z])");
+                    subject += " \u9810\u6392\u78ba\u8a8d(" + (a.Success ? a.Groups[1].Value : "2?") + ")";
+                    if (!a.Success) miss.Add("區域 (2A/2B)");
+                }
             }
         }
         string tail = kind == 0 ? "\u9810\u6392\u5982\u4e0b" : kind == 1 ? "\u4fee\u6539\u5982\u4e0b" : "\u78ba\u8a8d\u5982\u4e0b";
