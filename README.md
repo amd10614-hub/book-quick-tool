@@ -67,3 +67,6 @@
 ## 1.84
 - 表單填入頁改版:上方 Book + TUMs xlsx;下方 Book + 使用率 xlsx。
 - 使用率:依 Book 在「變更說明」新增一列 (Date / Tool Code / Gas Type / Location / Description),並在各使用率分頁的「已使用」加上 port 數。
+
+## 1.85
+- Mail 資訊:只匯入 Book (沒有表單/單線圖/Excel 篩選) 時,也會從 Book 讀 Micap (CLOM / Micap ID / MICAP NO.)、柱位、ODD、DEPT、排點日期。

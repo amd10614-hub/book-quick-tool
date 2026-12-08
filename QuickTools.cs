@@ -11,7 +11,7 @@ using System.Windows.Forms;
 [assembly: AssemblyTitle("Quick book")]
 [assembly: AssemblyProduct("Quick book")]
 [assembly: AssemblyDescription("Excel 輔助工具:VMB 點位的篩選、填寫與整理")]
-[assembly: AssemblyVersion("1.84.0.0")]
+[assembly: AssemblyVersion("1.85.0.0")]
 
 // ===== 以晚期繫結 (late binding) 控制執行中的 Excel,不需要安裝任何元件 =====
 static class Xl
@@ -2350,7 +2350,7 @@ class SgForm
 class BookRow
 {
     public int Row;
-    public string Tool = "", Gas = "", Code = "", Stick = "", Chamber = "", Pressure = "", Flow = "", Supply = "", Area = "";
+    public string Tool = "", Gas = "", Code = "", Stick = "", Chamber = "", Pressure = "", Flow = "", Supply = "", Area = "", Micap = "", Pos = "", Odd = "", Dept = "", Sched = "";
     public string Combined { get { return Stick.Length > 0 ? Code + "-" + Stick : Code; } }
 }
 
@@ -2378,6 +2378,7 @@ class BookFile
 
     [ThreadStatic] static string[] hAreaH;
     [ThreadStatic] static int cAreaCol;
+    [ThreadStatic] static int[] cX;   // Micap, 柱位, ODD, DEPT, 承商排點日期
     static string[] Hdr(params string[] names)
     {
         string[] r = new string[names.Length];
@@ -2486,6 +2487,7 @@ class BookFile
                 found = true; headerRow = rowNo; cCode = a; cTool = b; cGas = c;
                 cStick = Pick(row, hStick); cCh = Pick(row, hCh); cP = Pick(row, hP); cF = Pick(row, hF); cSup = Pick(row, hSup);
                 cAreaCol = Pick(row, hAreaH);
+                cX = new int[] { Pick(row, Hdr("CLOM", "Micap_id", "MICAP ID", "MICAP NO.", "Micap No")), Pick(row, Hdr("機台柱位", "柱位")), Pick(row, Hdr("ODD Date", "ODD")), Pick(row, Hdr("DEPT")), Pick(row, Hdr("承商排點日期")) };
             }
             return;
         }
@@ -2502,6 +2504,14 @@ class BookFile
         if (cF > 0 && row.TryGetValue(cF, out v)) br.Flow = v;
         if (cSup > 0 && row.TryGetValue(cSup, out v)) br.Supply = v;
         if (cAreaCol > 0 && row.TryGetValue(cAreaCol, out v)) br.Area = v;
+        if (cX != null)
+        {
+            if (cX[0] > 0 && row.TryGetValue(cX[0], out v)) br.Micap = v;
+            if (cX[1] > 0 && row.TryGetValue(cX[1], out v)) br.Pos = v;
+            if (cX[2] > 0 && row.TryGetValue(cX[2], out v)) br.Odd = v;
+            if (cX[3] > 0 && row.TryGetValue(cX[3], out v)) br.Dept = v;
+            if (cX[4] > 0 && row.TryGetValue(cX[4], out v)) br.Sched = v;
+        }
         bf.Rows.Add(br);
     }
 }
@@ -3024,7 +3034,7 @@ class MainForm : Form
     Label lblPipe;
     const string NoChange = "(不變更)";
     const string DefaultSupply = "預排";   // 自動填寫分頁 Supply Status 的預設值
-    const string AppVersion = "B 1.84";     // 版本顯示 (視窗右上角),改版時修改這裡
+    const string AppVersion = "B 1.85";     // 版本顯示 (視窗右上角),改版時修改這裡
     TextBox tbToolQ, tbSupDate, tbSupTools;
     PdfDrawing pdf;                 // 匯入的單線圖
     List<string> pdfGases;          // 單線圖上的氣體 (GAS Name 只能選這些;null = 不限制)
@@ -4293,6 +4303,19 @@ class MainForm : Form
             if (m.Odd.Length == 0) m.Odd = pdf.Odd;
             if (m.Area.Length == 0) m.Area = pdf.AreaCode;
             if (m.Dept.Length == 0) m.Dept = pdf.Dept;
+        }
+        if (bookFile != null && m.Tool.Length > 0)
+        {
+            foreach (BookRow br in bookFile.Rows)
+            {
+                if (K(br.Tool) != K(m.Tool)) continue;
+                if (m.Micap.Length == 0 && br.Micap.Trim().Length > 0) m.Micap = br.Micap.Trim();
+                if (m.Pos.Length == 0 && br.Pos.Trim().Length > 0) m.Pos = br.Pos.Trim();
+                if (m.Odd.Length == 0 && br.Odd.Trim().Length > 0) m.Odd = XlDate(br.Odd);
+                if (m.Dept.Length == 0 && br.Dept.Trim().Length > 0) m.Dept = br.Dept.Trim();
+                if (m.Sched.Length == 0 && br.Sched.Trim().Length > 0) m.Sched = XlDate(br.Sched);
+                if (m.Area.Length == 0 && br.Area.Trim().Length > 0) m.Area = br.Area.Trim();
+            }
         }
         if (m.Bay.Length == 0 && pdf != null && (m.Tool.Length == 0 || string.Equals(m.Tool, pdf.Tool, StringComparison.OrdinalIgnoreCase))) m.Bay = pdf.Bay;
         Match pb = Regex.Match(m.Pos, @"^(.*?)\s*[\(\uff08]\s*(.+?)\s*[\)\uff09]$");      // Excel 柱位若已寫成 6/B(209W) 就拆開
