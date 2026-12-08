@@ -11,7 +11,7 @@ using System.Windows.Forms;
 [assembly: AssemblyTitle("Quick book")]
 [assembly: AssemblyProduct("Quick book")]
 [assembly: AssemblyDescription("Excel 輔助工具:VMB 點位的篩選、填寫與整理")]
-[assembly: AssemblyVersion("1.83.0.0")]
+[assembly: AssemblyVersion("1.84.0.0")]
 
 // ===== 以晚期繫結 (late binding) 控制執行中的 Excel,不需要安裝任何元件 =====
 static class Xl
@@ -1908,7 +1908,7 @@ class SgForm
             int lo = (int)BitConverter.ToUInt32(b, pos + 42);
             string name = Encoding.UTF8.GetString(b, pos + 46, nl);
             pos += 46 + nl + el + cl;
-            if (!(name.StartsWith("xl/worksheets/") || name == "xl/workbook.xml" || name == "xl/_rels/workbook.xml.rels" || name == "xl/sharedStrings.xml")) continue;
+            if (!(name.StartsWith("xl/worksheets/") || name == "xl/workbook.xml" || name == "xl/_rels/workbook.xml.rels" || name == "xl/sharedStrings.xml" || name == "xl/styles.xml")) continue;
             int ds = lo + 30 + BitConverter.ToUInt16(b, lo + 26) + BitConverter.ToUInt16(b, lo + 28);
             byte[] data;
             if (method == 0) { data = new byte[csz]; Array.Copy(b, ds, data, 0, csz); }
@@ -2203,6 +2203,52 @@ class SgForm
         System.IO.File.Delete(tmp);
         return "";
     }
+    // 把指定的 xlsx 內部檔案換成新內容 (其餘原封不動),寫完直接覆蓋原檔
+    public static void PatchParts(string path, Dictionary<string, byte[]> parts)
+    {
+        List<RawEntry> es = ReadRaw(ReadAllShared(path));
+        foreach (RawEntry t in es)
+        {
+            byte[] nd;
+            if (!parts.TryGetValue(t.Name, out nd)) continue;
+            using (System.IO.MemoryStream o = new System.IO.MemoryStream())
+            {
+                using (System.IO.Compression.DeflateStream df = new System.IO.Compression.DeflateStream(o, System.IO.Compression.CompressionMode.Compress, true))
+                    df.Write(nd, 0, nd.Length);
+                t.Data = o.ToArray();
+            }
+            t.Method = 8; t.Crc = Crc32(nd); t.USize = nd.Length;
+        }
+        string tmp = path + ".tmp";
+        using (System.IO.FileStream fs = new System.IO.FileStream(tmp, System.IO.FileMode.Create))
+        {
+            List<int> offs = new List<int>();
+            foreach (RawEntry e in es)
+            {
+                offs.Add((int)fs.Position);
+                byte[] nm = Encoding.UTF8.GetBytes(e.Name);
+                int fl = (e.Flags & ~8) | 0x800;
+                WU32(fs, 0x04034B50); WU16(fs, 20); WU16(fs, fl); WU16(fs, e.Method); WU16(fs, e.Time); WU16(fs, e.Date);
+                WU32(fs, e.Crc); WU32(fs, (uint)e.Data.Length); WU32(fs, (uint)e.USize); WU16(fs, nm.Length); WU16(fs, 0);
+                fs.Write(nm, 0, nm.Length); fs.Write(e.Data, 0, e.Data.Length);
+            }
+            int cdStart = (int)fs.Position;
+            for (int i = 0; i < es.Count; i++)
+            {
+                RawEntry e = es[i];
+                byte[] nm = Encoding.UTF8.GetBytes(e.Name);
+                int fl = (e.Flags & ~8) | 0x800;
+                WU32(fs, 0x02014B50); WU16(fs, 20); WU16(fs, 20); WU16(fs, fl); WU16(fs, e.Method); WU16(fs, e.Time); WU16(fs, e.Date);
+                WU32(fs, e.Crc); WU32(fs, (uint)e.Data.Length); WU32(fs, (uint)e.USize); WU16(fs, nm.Length);
+                WU16(fs, 0); WU16(fs, 0); WU16(fs, 0); WU16(fs, 0); WU32(fs, 0); WU32(fs, (uint)offs[i]);
+                fs.Write(nm, 0, nm.Length);
+            }
+            int cdLen = (int)fs.Position - cdStart;
+            WU32(fs, 0x06054B50); WU16(fs, 0); WU16(fs, 0); WU16(fs, es.Count); WU16(fs, es.Count); WU32(fs, (uint)cdLen); WU32(fs, (uint)cdStart); WU16(fs, 0);
+        }
+        System.IO.File.Copy(tmp, path, true);
+        System.IO.File.Delete(tmp);
+    }
     static void WU16(System.IO.Stream s, int v) { s.WriteByte((byte)(v & 0xFF)); s.WriteByte((byte)((v >> 8) & 0xFF)); }
     static void WU32(System.IO.Stream s, uint v) { WU16(s, (int)(v & 0xFFFF)); WU16(s, (int)(v >> 16)); }
 
@@ -2304,7 +2350,7 @@ class SgForm
 class BookRow
 {
     public int Row;
-    public string Tool = "", Gas = "", Code = "", Stick = "", Chamber = "", Pressure = "", Flow = "", Supply = "";
+    public string Tool = "", Gas = "", Code = "", Stick = "", Chamber = "", Pressure = "", Flow = "", Supply = "", Area = "";
     public string Combined { get { return Stick.Length > 0 ? Code + "-" + Stick : Code; } }
 }
 
@@ -2330,6 +2376,8 @@ class BookFile
         return sg && bg;
     }
 
+    [ThreadStatic] static string[] hAreaH;
+    [ThreadStatic] static int cAreaCol;
     static string[] Hdr(params string[] names)
     {
         string[] r = new string[names.Length];
@@ -2370,13 +2418,14 @@ class BookFile
             }
         string[] hCode = Hdr("VMB Code", "Take off or VMB", "[VMB][Submain]Code"), hTool = Hdr("Source /Tool Code", "EQ Name", "Tool Code");
         string[] hGas = Hdr("GAS Name"), hStick = Hdr("VMBStick", "Stick"), hCh = Hdr("Tool Chamber"), hP = Hdr("Tool Pressure(kg/cm2)", "Tool Pressure"), hF = Hdr("Tool Max Flow (LPM)", "Tool Max Flow"), hSup = Hdr("Supply Status");
+        hAreaH = Hdr("VMB Area");
 
         foreach (string sheet in SheetNames(z))
         {
             string sp;
             try { sp = SgForm.SheetPathOf(z, sheet); } catch (Exception) { continue; }
             if (!z.ContainsKey(sp)) continue;
-            BookFile bf = new BookFile(); bf.FileName = System.IO.Path.GetFileName(path); bf.Sheet = sheet;
+            BookFile bf = new BookFile(); bf.FileName = System.IO.Path.GetFileName(path); bf.Sheet = sheet; cAreaCol = 0;
             int cCode = 0, cTool = 0, cGas = 0, cStick = 0, cCh = 0, cP = 0, cF = 0, cSup = 0, headerRow = 0, curRow = -1;
             Dictionary<int, string> cur = new Dictionary<int, string>();
             bool found = false;
@@ -2436,6 +2485,7 @@ class BookFile
             {
                 found = true; headerRow = rowNo; cCode = a; cTool = b; cGas = c;
                 cStick = Pick(row, hStick); cCh = Pick(row, hCh); cP = Pick(row, hP); cF = Pick(row, hF); cSup = Pick(row, hSup);
+                cAreaCol = Pick(row, hAreaH);
             }
             return;
         }
@@ -2451,7 +2501,507 @@ class BookFile
         if (cP > 0 && row.TryGetValue(cP, out v)) br.Pressure = v;
         if (cF > 0 && row.TryGetValue(cF, out v)) br.Flow = v;
         if (cSup > 0 && row.TryGetValue(cSup, out v)) br.Supply = v;
+        if (cAreaCol > 0 && row.TryGetValue(cAreaCol, out v)) br.Area = v;
         bf.Rows.Add(br);
+    }
+}
+
+// ===== 使用率 xlsx (A1A2 / A3 / A3-2):依 Book 填「變更說明」新增一列,並在各分頁「已使用」欄加上 port 數 =====
+class UsageEdit
+{
+    public string Sheet = "", Cell = "", Label = "";
+    public int Row, Col;
+    public string Kind = "text";        // text 文字、date 日期、add 在原有數字上加 Add
+    public string Text = "";
+    public double Num;
+    public int Add;
+    public string Old = "", New = "";
+}
+
+class UsageFile
+{
+    public string Path = "", FileName = "", Family = "", LogSheet = "";
+    Dictionary<string, byte[]> z;
+    List<string> ss = new List<string>();
+    List<string> sheetNames = new List<string>();
+    Dictionary<string, System.Xml.XmlDocument> docs = new Dictionary<string, System.Xml.XmlDocument>(StringComparer.OrdinalIgnoreCase);
+    Dictionary<string, byte[]> origParts = new Dictionary<string, byte[]>(StringComparer.OrdinalIgnoreCase);
+    List<bool> dateXf = new List<bool>();
+    // 變更說明的欄位 (欄號)
+    int cDate, cTool, cGas, cLoc, cDesc;
+
+    public static bool LooksLikeUsage(string path)
+    {
+        Dictionary<string, byte[]> zz = SgForm.ReadZip(path);
+        if (!zz.ContainsKey("xl/workbook.xml")) return false;
+        foreach (System.Xml.XmlNode n in SgForm.Xml(zz["xl/workbook.xml"]).GetElementsByTagName("sheet"))
+            if (((System.Xml.XmlElement)n).GetAttribute("name").Replace(" ", "").Contains("變更說明")) return true;
+        return false;
+    }
+
+    public static UsageFile Load(string path)
+    {
+        UsageFile u = new UsageFile();
+        u.Path = path; u.FileName = System.IO.Path.GetFileName(path);
+        u.z = SgForm.ReadZip(path);
+        if (!u.z.ContainsKey("xl/workbook.xml")) throw new Exception("不是有效的 xlsx 檔。");
+        foreach (System.Xml.XmlNode n in SgForm.Xml(u.z["xl/workbook.xml"]).GetElementsByTagName("sheet"))
+            u.sheetNames.Add(((System.Xml.XmlElement)n).GetAttribute("name"));
+        foreach (string n in u.sheetNames)
+        {
+            string k = n.Replace(" ", "");
+            if (k == "使用率變更說明") { u.Family = "A1A2"; u.LogSheet = n; }
+            else if (k == "使用率(A3)變更說明") { u.Family = "A3"; u.LogSheet = n; }
+            else if (k == "變更說明(A3-2)") { u.Family = "A3-2"; u.LogSheet = n; }
+        }
+        if (u.Family.Length == 0)
+            foreach (string n in u.sheetNames) if (n.Replace(" ", "").Contains("變更說明")) { u.LogSheet = n; u.Family = n.Contains("A3-2") ? "A3-2" : n.Contains("A3") ? "A3" : "A1A2"; break; }
+        if (u.Family.Length == 0) throw new Exception("這個檔案裡找不到「變更說明」分頁。");
+        if (u.Family == "A1A2") { u.cDate = 2; u.cTool = 3; u.cGas = 5; u.cLoc = 6; u.cDesc = 7; }
+        else { u.cDate = 1; u.cTool = 2; u.cGas = 4; u.cLoc = 5; u.cDesc = 6; }
+        if (u.z.ContainsKey("xl/sharedStrings.xml"))
+            foreach (System.Xml.XmlNode si in SgForm.Xml(u.z["xl/sharedStrings.xml"]).GetElementsByTagName("si"))
+            {
+                StringBuilder sb = new StringBuilder();
+                foreach (System.Xml.XmlNode t in si.ChildNodes)
+                {
+                    if (t.LocalName == "t") sb.Append(t.InnerText);
+                    else if (t.LocalName == "r") foreach (System.Xml.XmlNode tt in t.ChildNodes) if (tt.LocalName == "t") sb.Append(tt.InnerText);
+                }
+                u.ss.Add(sb.ToString());
+            }
+        u.ReadStyles();
+        return u;
+    }
+
+    void ReadStyles()
+    {
+        if (!z.ContainsKey("xl/styles.xml")) return;
+        System.Xml.XmlDocument d = SgForm.Xml(z["xl/styles.xml"]);
+        Dictionary<int, string> custom = new Dictionary<int, string>();
+        foreach (System.Xml.XmlNode n in d.GetElementsByTagName("numFmt"))
+        {
+            int id; System.Xml.XmlElement e = (System.Xml.XmlElement)n;
+            if (int.TryParse(e.GetAttribute("numFmtId"), out id)) custom[id] = e.GetAttribute("formatCode");
+        }
+        foreach (System.Xml.XmlNode cx in d.GetElementsByTagName("cellXfs"))
+            foreach (System.Xml.XmlNode xf in cx.ChildNodes)
+            {
+                System.Xml.XmlElement e = xf as System.Xml.XmlElement;
+                if (e == null || e.LocalName != "xf") continue;
+                int id; int.TryParse(e.GetAttribute("numFmtId"), out id);
+                bool isDate = (id >= 14 && id <= 22) || (id >= 45 && id <= 47);
+                string code;
+                if (custom.TryGetValue(id, out code))
+                {
+                    string c = Regex.Replace(Regex.Replace(code, "\"[^\"]*\"", ""), @"\[[^\]]*\]", "").ToLowerInvariant();
+                    isDate = c.IndexOf('y') >= 0 || c.IndexOf('d') >= 0;
+                }
+                dateXf.Add(isDate);
+            }
+    }
+
+    // ---- 工作表 XML ----
+    System.Xml.XmlDocument Doc(string sheet)
+    {
+        System.Xml.XmlDocument d;
+        if (docs.TryGetValue(sheet, out d)) return d;
+        string sp = SgForm.SheetPathOf(z, sheet);
+        if (!z.ContainsKey(sp)) throw new Exception("找不到分頁「" + sheet + "」。");
+        d = SgForm.Xml(z[sp]);
+        docs[sheet] = d; origParts[sheet] = null;
+        return d;
+    }
+
+    static System.Xml.XmlNode SheetDataNode(System.Xml.XmlDocument d)
+    {
+        foreach (System.Xml.XmlNode n in d.GetElementsByTagName("sheetData")) return n;
+        throw new Exception("工作表格式不符。");
+    }
+
+    static int RowOf(System.Xml.XmlElement r) { int n; int.TryParse(r.GetAttribute("r"), out n); return n; }
+    static int ColOfRef(string r) { int i = 0; while (i < r.Length && char.IsLetter(r[i])) i++; return SgForm.ColNum(r.Substring(0, i)); }
+
+    static string ColLetters(int n)
+    {
+        string s = "";
+        while (n > 0) { int m = (n - 1) % 26; s = (char)('A' + m) + s; n = (n - 1) / 26; }
+        return s;
+    }
+
+    System.Xml.XmlElement FindRow(System.Xml.XmlDocument d, int row)
+    {
+        foreach (System.Xml.XmlNode n in SheetDataNode(d).ChildNodes)
+        {
+            System.Xml.XmlElement e = n as System.Xml.XmlElement;
+            if (e != null && e.LocalName == "row") { int r = RowOf(e); if (r == row) return e; if (r > row) return null; }
+        }
+        return null;
+    }
+
+    System.Xml.XmlElement GetCell(System.Xml.XmlDocument d, int row, int col, bool create)
+    {
+        System.Xml.XmlElement re = FindRow(d, row);
+        string ns = d.DocumentElement.NamespaceURI;
+        if (re == null)
+        {
+            if (!create) return null;
+            re = d.CreateElement("row", ns); re.SetAttribute("r", row.ToString());
+            System.Xml.XmlNode before = null;
+            foreach (System.Xml.XmlNode n in SheetDataNode(d).ChildNodes)
+            { System.Xml.XmlElement e = n as System.Xml.XmlElement; if (e != null && e.LocalName == "row" && RowOf(e) > row) { before = n; break; } }
+            if (before != null) SheetDataNode(d).InsertBefore(re, before); else SheetDataNode(d).AppendChild(re);
+        }
+        System.Xml.XmlNode bf = null;
+        foreach (System.Xml.XmlNode n in re.ChildNodes)
+        {
+            System.Xml.XmlElement ce = n as System.Xml.XmlElement;
+            if (ce == null || ce.LocalName != "c") continue;
+            int cc = ColOfRef(ce.GetAttribute("r"));
+            if (cc == col) return ce;
+            if (cc > col && bf == null) bf = n;
+        }
+        if (!create) return null;
+        System.Xml.XmlElement c = d.CreateElement("c", ns); c.SetAttribute("r", ColLetters(col) + row);
+        if (bf != null) re.InsertBefore(c, bf); else re.AppendChild(c);
+        return c;
+    }
+
+    string Text(System.Xml.XmlElement c)
+    {
+        if (c == null) return "";
+        string t = c.GetAttribute("t");
+        if (t == "inlineStr")
+        {
+            StringBuilder sb = new StringBuilder();
+            foreach (System.Xml.XmlNode is1 in c.ChildNodes) if (is1.LocalName == "is") foreach (System.Xml.XmlNode x in is1.ChildNodes)
+                    { if (x.LocalName == "t") sb.Append(x.InnerText); else if (x.LocalName == "r") foreach (System.Xml.XmlNode y in x.ChildNodes) if (y.LocalName == "t") sb.Append(y.InnerText); }
+            return sb.ToString();
+        }
+        string v = "";
+        foreach (System.Xml.XmlNode x in c.ChildNodes) if (x.LocalName == "v") v = x.InnerText;
+        if (t == "s") { int i; return int.TryParse(v, out i) && i >= 0 && i < ss.Count ? ss[i] : ""; }
+        return v;
+    }
+
+    static System.Xml.XmlElement Child(System.Xml.XmlElement c, string name)
+    { foreach (System.Xml.XmlNode x in c.ChildNodes) if (x.LocalName == name) return (System.Xml.XmlElement)x; return null; }
+
+    void Clear(System.Xml.XmlElement c)
+    { while (c.HasChildNodes) c.RemoveChild(c.FirstChild); if (c.HasAttribute("t")) c.RemoveAttribute("t"); }
+
+    void SetText(System.Xml.XmlDocument d, System.Xml.XmlElement c, string text)
+    {
+        Clear(c); string ns = d.DocumentElement.NamespaceURI;
+        c.SetAttribute("t", "inlineStr");
+        System.Xml.XmlElement is1 = d.CreateElement("is", ns), t = d.CreateElement("t", ns);
+        t.SetAttribute("space", "http://www.w3.org/XML/1998/namespace", "preserve");
+        t.InnerText = text; is1.AppendChild(t); c.AppendChild(is1);
+    }
+
+    void SetNum(System.Xml.XmlDocument d, System.Xml.XmlElement c, double v)
+    {
+        Clear(c);
+        System.Xml.XmlElement ve = d.CreateElement("v", d.DocumentElement.NamespaceURI);
+        ve.InnerText = v.ToString("0.###############", CultureInfo.InvariantCulture); c.AppendChild(ve);
+    }
+
+    bool IsDateCell(System.Xml.XmlElement c)
+    {
+        int s; return int.TryParse(c.GetAttribute("s"), out s) && s >= 0 && s < dateXf.Count && dateXf[s];
+    }
+
+    // 新儲存格沿用上一列同欄的格式
+    void CopyStyle(System.Xml.XmlDocument d, System.Xml.XmlElement c, int refRow, int col)
+    {
+        if (c.HasAttribute("s") && c.GetAttribute("s") != "0") return;
+        System.Xml.XmlElement r = GetCell(d, refRow, col, false);
+        if (r != null && r.HasAttribute("s")) c.SetAttribute("s", r.GetAttribute("s"));
+    }
+
+    static double Serial(DateTime dt) { return (dt.Date - new DateTime(1899, 12, 30)).TotalDays; }
+
+    static DateTime? ParseDateCell(string v)
+    {
+        double d; v = (v ?? "").Trim();
+        if (v.Length == 0) return null;
+        if (double.TryParse(v, NumberStyles.Float, CultureInfo.InvariantCulture, out d) && d > 20000 && d < 80000) return new DateTime(1899, 12, 30).AddDays(d);
+        Match m = Regex.Match(v, @"(\d{4})\s*[/\-.]\s*(\d{1,2})\s*[/\-.]\s*(\d{1,2})");
+        if (m.Success) { try { return new DateTime(int.Parse(m.Groups[1].Value), int.Parse(m.Groups[2].Value), int.Parse(m.Groups[3].Value)); } catch (Exception) { } }
+        return null;
+    }
+
+    // ---- 分頁/區域/Location 的對應 ----
+    // Book 的 VMB Area → (使用率分頁, 分頁裡的「區域」, 變更說明的 Location);不屬於這個檔案或沒有對應分頁時回傳 false
+    public bool Classify(string area, out string sheet, out string region, out string loc, out string why)
+    {
+        sheet = region = loc = ""; why = "";
+        string a = Regex.Replace((area ?? "").Trim(), @"\s+", " ");
+        Match m;
+        if (Family == "A3-2")
+        {
+            m = Regex.Match(a, @"^A3-2([ab]) (L\d+)-([SN])$", RegexOptions.IgnoreCase);
+            if (!m.Success) { why = "區域「" + a + "」不是 A3-2 的區域"; return false; }
+            string ab = m.Groups[1].Value.ToLower(), ns = m.Groups[3].Value.ToUpper() == "S" ? "南" : "北";
+            sheet = "A3-2" + ab + "(" + ns + ")"; region = "A3-2" + ab + " " + m.Groups[2].Value.ToUpper() + "-" + m.Groups[3].Value.ToUpper();
+            loc = "A3-2-" + m.Groups[2].Value.ToUpper();
+            return true;
+        }
+        if (Family == "A3")
+        {
+            m = Regex.Match(a, @"^A3 (?:FAB |HPM )?(L\d+) P1-([SN])$", RegexOptions.IgnoreCase);
+            if (m.Success)
+            {
+                string fl = m.Groups[1].Value.ToUpper(), sn = m.Groups[2].Value.ToUpper();
+                sheet = sn == "S" ? "使用率(A3)9柱以南" : "使用率(A3)9柱以北"; region = "A3-1 " + fl + "-" + sn; loc = "A3-1 " + fl;
+                return true;
+            }
+            m = Regex.Match(a, @"^A3 HPM (L\d+) P1$", RegexOptions.IgnoreCase);
+            if (m.Success) { sheet = "使用率(A3)9柱以南"; region = "A3-1 " + m.Groups[1].Value.ToUpper() + " HPM"; loc = region; return true; }
+            m = Regex.Match(a, @"^A3 (L\d+) CC LAB$", RegexOptions.IgnoreCase);
+            if (m.Success) { sheet = "使用率(A3)9柱以南"; region = "A3-1 " + m.Groups[1].Value.ToUpper() + " CC LAB"; loc = region; return true; }
+            m = Regex.Match(a, @"^A3 (L\d+) P1-EUV$", RegexOptions.IgnoreCase);
+            if (m.Success) { loc = "A3-1 " + m.Groups[1].Value.ToUpper() + " EUV"; why = "區域「" + a + "」在使用率檔沒有對應分頁,已只記在變更說明"; return false; }
+            why = "區域「" + a + "」不是 A3 的區域"; return false;
+        }
+        // A1A2
+        m = Regex.Match(a, @"^(A[12]) (L\d+) P(\d)$", RegexOptions.IgnoreCase);
+        if (m.Success)
+        {
+            string ar = m.Groups[1].Value.ToUpper();
+            sheet = "使用率(" + ar + ")"; region = ar + "-" + m.Groups[3].Value + " " + m.Groups[2].Value.ToUpper(); loc = region; return true;
+        }
+        m = Regex.Match(a, @"^(A2) (L\d+) (\d+%)$", RegexOptions.IgnoreCase);
+        if (m.Success) { sheet = "使用率(A2)"; region = "A2-1 " + m.Groups[2].Value.ToUpper() + "(" + m.Groups[3].Value + ")"; loc = a; return true; }
+        m = Regex.Match(a, @"^(A1) (L\d+) (FAB|Cu)$", RegexOptions.IgnoreCase);
+        if (m.Success) { sheet = "使用率(A1)"; region = a.ToUpper(); loc = a; return true; }
+        why = "區域「" + a + "」不是 A1/A2 的區域"; return false;
+    }
+
+    // 特殊混氣 (例:CEG39A(Gas B)) 不寫
+    public static bool IsSpecialMix(string gas) { return Regex.IsMatch(gas ?? "", @"\(\s*Gas\s*[A-Z]\s*\)|^\s*Gas\s+[A-Z]\b", RegexOptions.IgnoreCase); }
+
+    // 使用率分頁:標題列找 區域 / 氣體名稱 / 已使用 欄,回傳每一列 (列號, 區域, 氣體)
+    class UseSheet { public int UsedCol, RegCol = 2, GasCol = 4; public List<int> Rows = new List<int>(); public List<string> Regions = new List<string>(), Gases = new List<string>(); }
+    Dictionary<string, UseSheet> useCache = new Dictionary<string, UseSheet>(StringComparer.OrdinalIgnoreCase);
+
+    UseSheet UseInfo(string sheet)
+    {
+        UseSheet us;
+        if (useCache.TryGetValue(sheet, out us)) return us;
+        us = new UseSheet(); useCache[sheet] = us;
+        if (!sheetNames.Contains(sheet)) return us;
+        System.Xml.XmlDocument d = Doc(sheet);
+        int hdrRow = 0;
+        foreach (System.Xml.XmlNode n in SheetDataNode(d).ChildNodes)
+        {
+            System.Xml.XmlElement re = n as System.Xml.XmlElement;
+            if (re == null || re.LocalName != "row") continue;
+            int rn = RowOf(re);
+            if (rn > 6) break;
+            foreach (System.Xml.XmlNode cn in re.ChildNodes)
+            {
+                System.Xml.XmlElement ce = cn as System.Xml.XmlElement;
+                if (ce == null) continue;
+                string t = Regex.Replace(Text(ce), @"\s+", "");
+                int col = ColOfRef(ce.GetAttribute("r"));
+                if (t.StartsWith("已使用") && us.UsedCol == 0) { us.UsedCol = col; hdrRow = Math.Max(hdrRow, rn); }
+                else if (t == "區域") { us.RegCol = col; hdrRow = Math.Max(hdrRow, rn); }
+                else if (t == "氣體名稱") { us.GasCol = col; hdrRow = Math.Max(hdrRow, rn); }
+            }
+        }
+        foreach (System.Xml.XmlNode n in SheetDataNode(d).ChildNodes)
+        {
+            System.Xml.XmlElement re = n as System.Xml.XmlElement;
+            if (re == null || re.LocalName != "row") continue;
+            int rn = RowOf(re);
+            if (rn <= hdrRow) continue;
+            string rg = "", gs = "";
+            foreach (System.Xml.XmlNode cn in re.ChildNodes)
+            {
+                System.Xml.XmlElement ce = cn as System.Xml.XmlElement;
+                if (ce == null) continue;
+                int col = ColOfRef(ce.GetAttribute("r"));
+                if (col == us.RegCol) rg = Text(ce).Trim(); else if (col == us.GasCol) gs = Text(ce).Trim();
+            }
+            if (rg.Length > 0 && gs.Length > 0) { us.Rows.Add(rn); us.Regions.Add(rg); us.Gases.Add(gs); }
+        }
+        return us;
+    }
+
+    static string Kx(string s) { return Regex.Replace(s ?? "", "[^A-Za-z0-9%]", "").ToUpperInvariant(); }
+
+    // 在分頁裡找 (區域, 氣體) 那一列;找不到或有多個近似時回傳 0 並說明原因
+    int FindUseRow(UseSheet us, string region, string gas, out string why)
+    {
+        why = "";
+        List<int> exact = new List<int>(), loose = new List<int>();
+        for (int i = 0; i < us.Rows.Count; i++)
+        {
+            if (!string.Equals(Regex.Replace(us.Regions[i], @"\s+", " "), region, StringComparison.OrdinalIgnoreCase)) continue;
+            if (Kx(us.Gases[i]) == Kx(gas)) exact.Add(us.Rows[i]);
+            else if (MainForm.GasBaseEqPublic(us.Gases[i], gas)) loose.Add(us.Rows[i]);
+        }
+        if (exact.Count >= 1) return exact[0];
+        if (loose.Count == 1) return loose[0];
+        if (loose.Count > 1) { why = "「" + region + "」有 " + loose.Count + " 列近似的氣體名稱,請手動填"; return 0; }
+        why = "「" + region + "」找不到氣體 " + gas;
+        return 0;
+    }
+
+    // ---- 規劃要改的儲存格 ----
+    public List<UsageEdit> Plan(string tool, List<BookRow> rows, DateTime date, DateTime? odd, out string gasType, out string location, out List<string> notes, out bool already)
+    {
+        List<UsageEdit> edits = new List<UsageEdit>();
+        notes = new List<string>(); already = false; gasType = ""; location = "";
+        System.Xml.XmlDocument ld = Doc(LogSheet);
+        // 變更說明:已有同機台同日期的列就不重複寫 (避免「已使用」被加兩次)
+        int lastRow = 0;
+        foreach (System.Xml.XmlNode n in SheetDataNode(ld).ChildNodes)
+        {
+            System.Xml.XmlElement re = n as System.Xml.XmlElement;
+            if (re == null || re.LocalName != "row") continue;
+            int rn = RowOf(re);
+            string t = "", dv = "";
+            foreach (System.Xml.XmlNode cn in re.ChildNodes)
+            {
+                System.Xml.XmlElement ce = cn as System.Xml.XmlElement;
+                if (ce == null) continue;
+                int col = ColOfRef(ce.GetAttribute("r"));
+                if (col == cTool) t = Text(ce).Trim(); else if (col == cDate) dv = Text(ce);
+            }
+            if (rn >= 2 && t.Length > 0)
+            {
+                lastRow = Math.Max(lastRow, rn);
+                DateTime? dd = ParseDateCell(dv);
+                if (string.Equals(Regex.Replace(t, @"\s", ""), tool, StringComparison.OrdinalIgnoreCase) && dd.HasValue && dd.Value.Date == date.Date) already = true;
+            }
+        }
+        if (already) return edits;
+
+        // 這台機台在 Book 的點位 (依檔案種類分類)
+        Dictionary<string, int> gasCount = new Dictionary<string, int>(); List<string> gasOrder = new List<string>();
+        List<string> locs = new List<string>();
+        Dictionary<string, int> useCount = new Dictionary<string, int>(); List<string> useOrder = new List<string>();
+        Dictionary<string, string[]> useKey = new Dictionary<string, string[]>();
+        List<string> skipped = new List<string>();
+        foreach (BookRow r in rows)
+        {
+            if (!string.Equals(Regex.Replace(r.Tool, @"\s", ""), tool, StringComparison.OrdinalIgnoreCase)) continue;
+            if (r.Gas.Length == 0) continue;
+            string sheet, region, loc, why;
+            bool ok = Classify(r.Area, out sheet, out region, out loc, out why);
+            if (!ok && loc.Length == 0) { if (why.Length > 0 && !skipped.Contains(why)) skipped.Add(why); continue; }
+            if (!ok && why.Length > 0 && !skipped.Contains(why)) skipped.Add(why);
+            if (loc.Length > 0 && !locs.Contains(loc)) locs.Add(loc);
+            if (IsSpecialMix(r.Gas)) { string w = "特殊混氣 " + r.Gas + " 不寫"; if (!skipped.Contains(w)) skipped.Add(w); continue; }
+            if (!gasCount.ContainsKey(r.Gas)) { gasCount[r.Gas] = 0; gasOrder.Add(r.Gas); }
+            gasCount[r.Gas]++;
+            if (!ok) continue;
+            string key = sheet + "\u0001" + region + "\u0001" + r.Gas;
+            if (!useCount.ContainsKey(key)) { useCount[key] = 0; useOrder.Add(key); useKey[key] = new string[] { sheet, region, r.Gas }; }
+            useCount[key]++;
+        }
+        notes.AddRange(skipped);
+        if (gasOrder.Count == 0) { notes.Add("Book 裡找不到機台 " + tool + " 在這個使用率檔的點位。"); return edits; }
+        List<string> gl = new List<string>();
+        foreach (string g in gasOrder) gl.Add(gasCount[g] > 1 ? g + "*" + gasCount[g] : g);
+        gasType = string.Join(",", gl.ToArray());
+        location = string.Join("\n", locs.ToArray());
+
+        // 變更說明新增一列
+        int nr = lastRow + 1;
+        DateTime o = odd.HasValue ? odd.Value : date;
+        string desc = Family == "A1A2" ? "新增機台" : "(預排)(" + o.Year + "/" + o.Month.ToString("00") + "月)新增機台";
+        string dfmt = Family == "A1A2" ? "yyyy-MM-dd" : "yyyy/MM/dd";
+        Action<int, string, string, string> addText = delegate (int col, string label, string val, string kind)
+        {
+            UsageEdit e = new UsageEdit(); e.Sheet = LogSheet; e.Row = nr; e.Col = col; e.Cell = ColLetters(col) + nr; e.Label = label; e.Kind = kind; e.Text = val; e.New = val;
+            if (kind == "date") { e.Num = Serial(date); e.New = date.ToString(dfmt, CultureInfo.InvariantCulture); }
+            edits.Add(e);
+        };
+        addText(cDate, "Date", "", "date");
+        addText(cTool, "Tool Code", tool, "text");
+        addText(cGas, "Gas Type", gasType, "text");
+        addText(cLoc, "Location", location, "text");
+        addText(cDesc, "Description", desc, "text");
+
+        // 各分頁「已使用」加上 port 數
+        foreach (string key in useOrder)
+        {
+            string[] k = useKey[key];
+            if (!sheetNames.Contains(k[0])) { notes.Add("使用率檔沒有分頁「" + k[0] + "」(" + k[2] + " ×" + useCount[key] + " 未寫)"); continue; }
+            UseSheet us = UseInfo(k[0]);
+            if (us.UsedCol == 0) { notes.Add("分頁「" + k[0] + "」找不到「已使用」欄"); continue; }
+            string why;
+            int row = FindUseRow(us, k[1], k[2], out why);
+            if (row == 0) { notes.Add("「" + k[0] + "」" + why + " (×" + useCount[key] + " 未寫)"); continue; }
+            System.Xml.XmlDocument d = Doc(k[0]);
+            System.Xml.XmlElement c = GetCell(d, row, us.UsedCol, false);
+            string old = c == null ? "" : Text(c);
+            bool hasF = c != null && Child(c, "f") != null;
+            double ov = 0;
+            if (!hasF && old.Length > 0 && !double.TryParse(old, NumberStyles.Float, CultureInfo.InvariantCulture, out ov)) { notes.Add("「" + k[0] + "」" + ColLetters(us.UsedCol) + row + " 的內容「" + old + "」不是數字 (未寫)"); continue; }
+            UsageEdit e = new UsageEdit(); e.Sheet = k[0]; e.Row = row; e.Col = us.UsedCol; e.Cell = ColLetters(us.UsedCol) + row; e.Kind = "add"; e.Add = useCount[key];
+            e.Label = k[1] + " " + k[2]; e.Old = hasF ? "=公式" : old; e.New = hasF ? "公式+" + e.Add : (ov + e.Add).ToString(CultureInfo.InvariantCulture); e.Num = ov + e.Add;
+            edits.Add(e);
+        }
+        return edits;
+    }
+
+    // ---- 寫檔 (直接改 xlsx,覆蓋原檔) ----
+    public void ApplyToXml(List<UsageEdit> edits)
+    {
+        foreach (UsageEdit e in edits)
+        {
+            System.Xml.XmlDocument d = Doc(e.Sheet);
+            System.Xml.XmlElement c = GetCell(d, e.Row, e.Col, true);
+            if (e.Sheet == LogSheet) CopyStyle(d, c, e.Row - 1, e.Col);
+            if (e.Kind == "text") SetText(d, c, e.Text);
+            else if (e.Kind == "date")
+            { if (IsDateCell(c)) SetNum(d, c, e.Num); else SetText(d, c, e.New); }
+            else
+            {
+                System.Xml.XmlElement f = Child(c, "f");
+                if (f != null) { f.InnerText = f.InnerText + "+" + e.Add; System.Xml.XmlElement v = Child(c, "v"); if (v != null) c.RemoveChild(v); if (c.HasAttribute("t")) c.RemoveAttribute("t"); }
+                else SetNum(d, c, e.Num);
+            }
+        }
+    }
+
+    public void Save(List<UsageEdit> edits)
+    {
+        ApplyToXml(edits);
+        Dictionary<string, byte[]> parts = new Dictionary<string, byte[]>(StringComparer.OrdinalIgnoreCase);
+        List<string> changed = new List<string>();
+        foreach (UsageEdit e in edits) if (!changed.Contains(e.Sheet)) changed.Add(e.Sheet);
+        foreach (string sh in changed)
+        {
+            string sp = SgForm.SheetPathOf(z, sh);
+            using (System.IO.MemoryStream ms = new System.IO.MemoryStream())
+            {
+                System.Xml.XmlWriterSettings st = new System.Xml.XmlWriterSettings(); st.Encoding = new UTF8Encoding(false);
+                using (System.Xml.XmlWriter w = System.Xml.XmlWriter.Create(ms, st)) Doc(sh).Save(w);
+                parts[sp] = ms.ToArray();
+            }
+        }
+        // 開檔時重算公式 (「已使用」改了,加總/統計欄要跟著更新)
+        System.Xml.XmlDocument wb = SgForm.Xml(z["xl/workbook.xml"]);
+        System.Xml.XmlElement calc = null; System.Xml.XmlNode anchor = null;
+        foreach (System.Xml.XmlNode n in wb.DocumentElement.ChildNodes)
+        {
+            if (n.LocalName == "calcPr") calc = (System.Xml.XmlElement)n;
+            if (n.LocalName == "sheets" || n.LocalName == "functionGroups" || n.LocalName == "externalReferences" || n.LocalName == "definedNames") anchor = n;
+        }
+        if (calc == null && anchor != null) { calc = wb.CreateElement("calcPr", wb.DocumentElement.NamespaceURI); wb.DocumentElement.InsertAfter(calc, anchor); }
+        if (calc != null) calc.SetAttribute("fullCalcOnLoad", "1");
+        using (System.IO.MemoryStream ms = new System.IO.MemoryStream())
+        {
+            System.Xml.XmlWriterSettings st = new System.Xml.XmlWriterSettings(); st.Encoding = new UTF8Encoding(false);
+            using (System.Xml.XmlWriter w = System.Xml.XmlWriter.Create(ms, st)) wb.Save(w);
+            parts["xl/workbook.xml"] = ms.ToArray();
+        }
+        SgForm.PatchParts(Path, parts);
     }
 }
 
@@ -2474,7 +3024,7 @@ class MainForm : Form
     Label lblPipe;
     const string NoChange = "(不變更)";
     const string DefaultSupply = "預排";   // 自動填寫分頁 Supply Status 的預設值
-    const string AppVersion = "B 1.83";     // 版本顯示 (視窗右上角),改版時修改這裡
+    const string AppVersion = "B 1.84";     // 版本顯示 (視窗右上角),改版時修改這裡
     TextBox tbToolQ, tbSupDate, tbSupTools;
     PdfDrawing pdf;                 // 匯入的單線圖
     List<string> pdfGases;          // 單線圖上的氣體 (GAS Name 只能選這些;null = 不限制)
@@ -3857,35 +4407,154 @@ class MainForm : Form
     Label lblFormInfo, lblFormDetail;
     ListView lvForm;
 
+    DropCard bookCard2, usageCard;
+    UsageFile usageFile;
+    TextBox tbUTool, tbUDate;
+    Label lblUsage;
+
     void BuildFormTab(TabPage p)
     {
+        Font small = new Font("Microsoft JhengHei UI", 8.5f);
         bookCard = new DropCard { Location = new Point(12, 10), Size = new Size(206, 72), Title = "拖入 Book xlsx", Hint = "TAKE OFF BOOK", Badge = "BOOK", DoneHint = "已讀取,可再拖入更換" };
         bookCard.Click += delegate { Run(delegate { ImportBook(null); }); };
         p.Controls.Add(bookCard);
-        formCard = new DropCard { Location = new Point(230, 10), Size = new Size(206, 72), Title = "拖入表單 xlsx", Hint = "客戶表單 (SG 分頁)", Badge = "XLS", DoneHint = "已讀取,可再拖入更換" };
+        formCard = new DropCard { Location = new Point(230, 10), Size = new Size(206, 72), Title = "拖入TUMs xlsx", Hint = "客戶表單 (SG 分頁)", Badge = "XLS", DoneHint = "已讀取,可再拖入更換" };
         formCard.Click += delegate { Run(delegate { ImportForm(null); }); };
         p.Controls.Add(formCard);
-        lblFormInfo = new Label { Location = new Point(12, 88), Size = new Size(424, 48), ForeColor = Color.DimGray, Font = new Font("Microsoft JhengHei UI", 8.5f), Text = "左邊拖入 Book,右邊拖入表單 (也可以一次拖兩個檔);單線圖 PDF 在「單線圖」頁匯入。" };
-        p.Controls.Add(lblFormInfo);
-        lvForm = new ListView { Location = new Point(12, 140), Size = new Size(424, 188), View = View.Details, FullRowSelect = true, HideSelection = false, MultiSelect = true };
+        lvForm = new ListView { Location = new Point(12, 90), Size = new Size(424, 94), View = View.Details, FullRowSelect = true, HideSelection = false, MultiSelect = true };
         lvForm.Columns.Add("狀態", 62); lvForm.Columns.Add("TPOC", 78); lvForm.Columns.Add("氣體", 62);
         lvForm.Columns.Add("Take_Off_No", 112); lvForm.Columns.Add("壓力/流量", 81);
         lvForm.SelectedIndexChanged += delegate { ShowFormDetail(); };
         p.Controls.Add(lvForm);
-        lblFormDetail = new Label { Location = new Point(12, 332), Size = new Size(424, 92), ForeColor = Color.DimGray, Font = new Font("Microsoft JhengHei UI", 8.5f), Text = "選一列可看詳細對比。" };
+        lblFormInfo = new Label { Location = new Point(12, 188), Size = new Size(424, 34), ForeColor = Color.DimGray, Font = small, Text = "" };
+        p.Controls.Add(lblFormInfo);
+        lblFormDetail = new Label { Location = new Point(12, 222), Size = new Size(424, 46), ForeColor = Color.DimGray, Font = small, Text = "" };
         p.Controls.Add(lblFormDetail);
-        Button wr = new RoundButton { Text = "寫入表單", Location = new Point(12, 428), Size = new Size(130, 34) };
+        Button wr = new RoundButton { Text = "寫入表單", Location = new Point(12, 272), Size = new Size(130, 34) };
         wr.Click += delegate { Run(WriteFormToExcel); };
-        Button re = new RoundButton { Text = "重新比對", Location = new Point(150, 428), Size = new Size(110, 34) };
+        Button re = new RoundButton { Text = "重新比對", Location = new Point(150, 272), Size = new Size(110, 34) };
         re.Click += delegate { Run(RunFormCompare); };
-        Button cl = new RoundButton { Text = "全部清除", Location = new Point(268, 428), Size = new Size(110, 34) };
-        cl.Click += delegate { form = null; bookFile = null; cmp.Clear(); lvForm.Items.Clear(); formCard.FileName = ""; formCard.Invalidate(); bookCard.FileName = ""; bookCard.Invalidate(); lblFormInfo.Text = "左邊拖入 Book,右邊拖入表單。"; lblFormDetail.Text = ""; };
-        p.Controls.Add(wr); p.Controls.Add(re); p.Controls.Add(cl);
-        p.Controls.Add(new Label
+        Button cl = new RoundButton { Text = "全部清除", Location = new Point(268, 272), Size = new Size(110, 34) };
+        cl.Click += delegate
         {
-            Text = "表單 Gas_Category 對 Book 的 GAS Name,再用 Tool Chamber / Tool Pressure / Tool Max Flow 對表單與單線圖紅框 (TPOC);把 Book 那一列的 VMB Code-VMBStick 寫進表單的 Take_Off_No。有選取列就只寫選取的。",
-            Location = new Point(12, 470), Size = new Size(424, 64), ForeColor = Color.DimGray, Font = new Font("Microsoft JhengHei UI", 8.5f)
-        });
+            form = null; bookFile = null; usageFile = null; cmp.Clear(); lvForm.Items.Clear();
+            formCard.FileName = ""; formCard.Invalidate(); bookCard.FileName = ""; bookCard.Invalidate();
+            bookCard2.FileName = ""; bookCard2.Invalidate(); usageCard.FileName = ""; usageCard.Invalidate();
+            lblFormInfo.Text = ""; lblFormDetail.Text = ""; lblUsage.Text = "";
+        };
+        p.Controls.Add(wr); p.Controls.Add(re); p.Controls.Add(cl);
+
+        // 使用率
+        bookCard2 = new DropCard { Location = new Point(12, 322), Size = new Size(206, 72), Title = "拖入 Book xlsx", Hint = "TAKE OFF BOOK", Badge = "BOOK", DoneHint = "已讀取,可再拖入更換" };
+        bookCard2.Click += delegate { Run(delegate { ImportBook(null); }); };
+        p.Controls.Add(bookCard2);
+        usageCard = new DropCard { Location = new Point(230, 322), Size = new Size(206, 72), Title = "拖入使用率 xlsx", Hint = "A1A2 / A3 / A3-2", Badge = "XLS", DoneHint = "已讀取,可再拖入更換" };
+        usageCard.Click += delegate { Run(delegate { ImportUsage(null); }); };
+        p.Controls.Add(usageCard);
+        p.Controls.Add(new Label { Text = "機台碼", Location = new Point(12, 404), Size = new Size(52, 22), ForeColor = Color.DimGray, Font = small, TextAlign = ContentAlignment.MiddleLeft });
+        tbUTool = new TextBox { Location = new Point(66, 402), Size = new Size(140, 24) };
+        p.Controls.Add(tbUTool);
+        p.Controls.Add(new Label { Text = "排點日期", Location = new Point(218, 404), Size = new Size(60, 22), ForeColor = Color.DimGray, Font = small, TextAlign = ContentAlignment.MiddleLeft });
+        tbUDate = new TextBox { Location = new Point(280, 402), Size = new Size(156, 24) };
+        p.Controls.Add(tbUDate);
+        Button wu = new RoundButton { Text = "寫入使用率", Location = new Point(12, 440), Size = new Size(130, 34) };
+        wu.Click += delegate { Run(WriteUsage); };
+        p.Controls.Add(wu);
+        lblUsage = new Label { Location = new Point(150, 436), Size = new Size(286, 44), ForeColor = Color.DimGray, Font = small, Text = "" };
+        p.Controls.Add(lblUsage);
+    }
+
+    void SetBookCards(string name)
+    {
+        bookCard.FileName = name; bookCard.Invalidate();
+        bookCard2.FileName = name; bookCard2.Invalidate();
+    }
+
+    void ImportUsage(string path)
+    {
+        if (path == null)
+        {
+            using (OpenFileDialog dlg = new OpenFileDialog { Filter = "使用率 (*.xlsx;*.xlsm)|*.xlsx;*.xlsm", Title = "選擇使用率 xlsx" })
+            {
+                if (dlg.ShowDialog(this) != DialogResult.OK) return;
+                path = dlg.FileName;
+            }
+        }
+        UsageFile u;
+        try { u = UsageFile.Load(path); }
+        catch (Exception ex) { SetStatus(false, "讀取使用率檔失敗:" + ex.Message); return; }
+        usageFile = u;
+        usageCard.FileName = u.FileName; usageCard.Invalidate();
+        tabs.SelectedIndex = 5;
+        lblUsage.Text = "已讀取 (" + u.Family + "),變更說明分頁:" + u.LogSheet;
+        SetStatus(true, "已讀取使用率檔 " + u.Family + "。請確認機台碼、排點日期,按「寫入使用率」。");
+    }
+
+    string UsageToolCode()
+    {
+        string t = (tbUTool.Text ?? "").Trim();
+        if (t.Length > 0) return t;
+        if (form != null && form.Tool.Length > 0) return form.Tool;
+        if (pdf != null && pdf.Tool.Length > 0) return pdf.Tool;
+        try { return GetMailData().Tool; } catch (Exception) { return ""; }
+    }
+
+    DateTime? UsageDate()
+    {
+        string t = (tbUDate.Text ?? "").Trim();
+        if (t.Length == 0) { try { t = fb[7].Text; } catch (Exception) { } }
+        if (t.Length == 0) { try { t = GetMailData().Sched; } catch (Exception) { } }
+        return ParseAnyDate(t);
+    }
+
+    static DateTime? ParseAnyDate(string t)
+    {
+        Match m = Regex.Match(t ?? "", @"(\d{4})\s*[/\-.]\s*(\d{1,2})\s*[/\-.]\s*(\d{1,2})");
+        if (m.Success) { try { return new DateTime(int.Parse(m.Groups[1].Value), int.Parse(m.Groups[2].Value), int.Parse(m.Groups[3].Value)); } catch (Exception) { } }
+        m = Regex.Match(t ?? "", @"^\s*(\d{4})(\d{2})(\d{2})\s*$");
+        if (m.Success) { try { return new DateTime(int.Parse(m.Groups[1].Value), int.Parse(m.Groups[2].Value), int.Parse(m.Groups[3].Value)); } catch (Exception) { } }
+        return null;
+    }
+
+    void WriteUsage()
+    {
+        if (usageFile == null) { SetStatus(false, "請先拖入使用率 xlsx。"); return; }
+        if (bookFile == null) { SetStatus(false, "請先拖入 Book xlsx。"); return; }
+        string tool = UsageToolCode();
+        if (tool.Length == 0) { SetStatus(false, "請在「機台碼」欄輸入機台碼 (或先匯入表單/單線圖)。"); return; }
+        DateTime? dt = UsageDate();
+        if (!dt.HasValue) { SetStatus(false, "請在「排點日期」欄輸入日期 (例 2026/12/07)。"); return; }
+        DateTime? odd = null;
+        try { odd = ParseAnyDate(GetMailData().Odd); } catch (Exception) { }
+        UsageFile u;
+        try { u = UsageFile.Load(usageFile.Path); }       // 重新讀,避免用到舊內容
+        catch (Exception ex) { SetStatus(false, "讀取使用率檔失敗:" + ex.Message); return; }
+        string gas, loc; List<string> notes; bool already;
+        List<UsageEdit> edits = u.Plan(tool, bookFile.Rows, dt.Value, odd, out gas, out loc, out notes, out already);
+        if (already) { SetStatus(false, "「變更說明」已有 " + tool + " " + dt.Value.ToString("yyyy/MM/dd") + " 的紀錄,為避免「已使用」重複累加,沒有寫入。"); return; }
+        if (edits.Count == 0)
+        {
+            SetStatus(false, "沒有可寫入的內容。" + string.Join(";", notes.ToArray()));
+            return;
+        }
+        StringBuilder sb = new StringBuilder();
+        sb.AppendLine("機台 " + tool + ",排點日期 " + dt.Value.ToString("yyyy/MM/dd") + (odd.HasValue ? ",ODD " + odd.Value.ToString("yyyy/MM/dd") : ",(沒有 ODD,說明用排點日期的年月)"));
+        sb.AppendLine();
+        foreach (UsageEdit e in edits)
+        {
+            if (e.Kind == "add") sb.AppendLine("「" + e.Sheet + "」" + e.Cell + " " + e.Label + ":" + e.Old + " → " + e.New);
+            else sb.AppendLine("「" + e.Sheet + "」" + e.Cell + " " + e.Label + ":" + e.New.Replace("\n", " / "));
+        }
+        if (notes.Count > 0) { sb.AppendLine(); sb.AppendLine("未寫入/注意:"); foreach (string n in notes) sb.AppendLine(" • " + n); }
+        sb.AppendLine();
+        sb.AppendLine("會直接覆蓋原檔 (不留備份),確定寫入?");
+        if (MessageBox.Show(this, sb.ToString(), "寫入使用率", MessageBoxButtons.OKCancel, MessageBoxIcon.Question) != DialogResult.OK) { SetStatus(true, "已取消。"); return; }
+        try { u.Save(edits); }
+        catch (System.IO.IOException ex) { SetStatus(false, "寫入失敗,檔案可能在 Excel 開著,請先關閉再試:" + ex.Message); return; }
+        usageFile = UsageFile.Load(u.Path);
+        int adds = 0; foreach (UsageEdit e in edits) if (e.Kind == "add") adds++;
+        lblUsage.Text = "已寫入:變更說明 1 列、已使用 " + adds + " 格" + (notes.Count > 0 ? ";" + notes.Count + " 項未寫" : "");
+        SetStatus(notes.Count == 0, "已寫入使用率檔 " + u.FileName + ":變更說明新增 " + tool + ",「已使用」更新 " + adds + " 格。" + (notes.Count > 0 ? "\n未寫:" + string.Join(";", notes.ToArray()) : ""));
     }
 
     static string K(string s) { return Regex.Replace(s ?? "", "[^A-Za-z0-9]", "").ToUpperInvariant(); }
@@ -3925,7 +4594,7 @@ class MainForm : Form
         try { b = BookFile.Load(path); }
         catch (Exception ex) { SetStatus(false, "讀取 Book 失敗:" + ex.Message); return; }
         bookFile = b;
-        bookCard.FileName = b.FileName; bookCard.Invalidate();
+        SetBookCards(b.FileName);
         tabs.SelectedIndex = 5;
         if (form != null) RunFormCompare();
         else SetStatus(true, "已讀取 Book「" + b.Sheet + "」" + b.Rows.Count + " 個點位。請再拖入表單。");
@@ -3937,7 +4606,9 @@ class MainForm : Form
         bool isForm;
         try { isForm = BookFile.LooksLikeForm(path); }
         catch (Exception ex) { SetStatus(false, "讀取檔案失敗:" + ex.Message); return; }
-        if (isForm) ImportForm(path); else ImportBook(path);
+        bool isUsage = false;
+        if (!isForm) { try { isUsage = UsageFile.LooksLikeUsage(path); } catch (Exception) { } }
+        if (isForm) ImportForm(path); else if (isUsage) ImportUsage(path); else ImportBook(path);
     }
 
     static bool GasEq(string a, string b)
@@ -4083,13 +4754,13 @@ class MainForm : Form
             + "\n表單 SG " + form.Rows.Count + " 筆,單線圖 " + groups.Count + " 組;一致 " + ok + "、有差異 " + bad + ";可寫入 Take_Off_No " + wr + " 筆";
         if (pdf != null && form.Tool.Length > 0 && pdf.Tool.Length > 0 && K(form.Tool) != K(pdf.Tool)) info += "\n注意:表單機台和單線圖機台不同!";
         lblFormInfo.Text = info;
-        lblFormDetail.Text = "選一列可看詳細對比。";
+        lblFormDetail.Text = "";
         SetStatus(bad == 0 && pdf != null, pdf == null ? "已讀取表單 SG " + form.Rows.Count + " 筆;請再匯入單線圖 PDF 才能對比。" : "對比完成:一致 " + ok + "、有差異 " + bad + ",可寫入 " + wr + " 筆。" + (bookNote.Length > 0 ? bookNote : ""));
     }
 
     void ShowFormDetail()
     {
-        if (lvForm.SelectedItems.Count == 0) { lblFormDetail.Text = "選一列可看詳細對比。"; return; }
+        if (lvForm.SelectedItems.Count == 0) { lblFormDetail.Text = ""; return; }
         CmpRow c = lvForm.SelectedItems[0].Tag as CmpRow;
         lblFormDetail.Text = c != null ? c.Detail : "";
     }
@@ -4495,6 +5166,7 @@ class MainForm : Form
         string t = Regex.Replace(g ?? "", @"[\(\uff08][^\)\uff09]*[\)\uff09]", "");
         return K(PdfDrawing.GasAlias(t));
     }
+    public static bool GasBaseEqPublic(string a, string b) { return GasBaseEq(a, b); }
     static bool GasBaseEq(string a, string b) { return string.Equals(a ?? "", b ?? "", StringComparison.OrdinalIgnoreCase) || (GasBase(a).Length > 0 && GasBase(a) == GasBase(b)); }
     bool PdfHasGas(string bookGas)
     {

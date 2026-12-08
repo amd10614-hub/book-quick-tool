@@ -63,3 +63,7 @@
 ## 注意
 - 每次篩選會先清除工作表上原有的篩選,再重新套用。
 - 未經數位簽章,部分防毒軟體可能誤判。程式會連網檢查更新 (僅讀取本 repo)、讀寫使用者指定的 xlsx,並呼叫 `SetProcessDPIAware` (高 DPI 顯示) 與 Excel COM;不改登錄檔。建議用 `build.bat` 在自己的電腦上以 Windows 內建的編譯器重新編譯,或請資訊人員審查原始碼後放行/簽署。
+
+## 1.84
+- 表單填入頁改版:上方 Book + TUMs xlsx;下方 Book + 使用率 xlsx。
+- 使用率:依 Book 在「變更說明」新增一列 (Date / Tool Code / Gas Type / Location / Description),並在各使用率分頁的「已使用」加上 port 數。
