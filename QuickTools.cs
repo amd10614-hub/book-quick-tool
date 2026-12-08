@@ -11,7 +11,7 @@ using System.Windows.Forms;
 [assembly: AssemblyTitle("Quick book")]
 [assembly: AssemblyProduct("Quick book")]
 [assembly: AssemblyDescription("Excel 輔助工具:VMB 點位的篩選、填寫與整理")]
-[assembly: AssemblyVersion("1.94.0.0")]
+[assembly: AssemblyVersion("1.95.0.0")]
 
 // ===== 以晚期繫結 (late binding) 控制執行中的 Excel,不需要安裝任何元件 =====
 static class Xl
@@ -2876,8 +2876,8 @@ class UsageFile
         List<UsageEdit> edits = new List<UsageEdit>();
         notes = new List<string>(); already = false; gasType = ""; location = "";
         System.Xml.XmlDocument ld = Doc(LogSheet);
-        // 變更說明:已有同機台同日期的列就不重複寫 (避免「已使用」被加兩次)
-        int lastRow = 0;
+        // 變更說明:已有這台機台的列就更新那一列 (「已使用」只加上和舊紀錄的差,不會重複累加)
+        int lastRow = 0, existRow = 0; string oldGasText = "";
         foreach (System.Xml.XmlNode n in SheetDataNode(ld).ChildNodes)
         {
             System.Xml.XmlElement re = n as System.Xml.XmlElement;
@@ -2894,11 +2894,26 @@ class UsageFile
             if (rn >= 2 && t.Length > 0)
             {
                 lastRow = Math.Max(lastRow, rn);
-                DateTime? dd = ParseDateCell(dv);
-                if (string.Equals(Regex.Replace(t, @"\s", ""), tool, StringComparison.OrdinalIgnoreCase) && dd.HasValue && dd.Value.Date == date.Date) already = true;
+                if (string.Equals(Regex.Replace(t, @"\s", ""), tool, StringComparison.OrdinalIgnoreCase))
+                {
+                    existRow = rn; already = true; oldGasText = "";
+                    foreach (System.Xml.XmlNode cn in re.ChildNodes)
+                    {
+                        System.Xml.XmlElement ce = cn as System.Xml.XmlElement;
+                        if (ce != null && ColOfRef(ce.GetAttribute("r")) == cGas) oldGasText = Text(ce);
+                    }
+                }
             }
         }
-        if (already) return edits;
+        Dictionary<string, int> oldLeft = new Dictionary<string, int>();      // 舊紀錄裡每種氣體已經加過幾個 port
+        if (existRow > 0)
+            foreach (string part in Regex.Split(oldGasText, @"[,\r\n]+"))
+            {
+                string pt = part.Trim(); if (pt.Length == 0) continue;
+                int cnt = 1; Match mm = Regex.Match(pt, @"^(.*?)\s*\*\s*(\d+)$");
+                if (mm.Success) { pt = mm.Groups[1].Value.Trim(); cnt = int.Parse(mm.Groups[2].Value); }
+                int cur; oldLeft.TryGetValue(Kx(pt), out cur); oldLeft[Kx(pt)] = cur + cnt;
+            }
 
         // 這台機台在 Book 的點位 (依檔案種類分類)
         Dictionary<string, int> gasCount = new Dictionary<string, int>(); List<string> gasOrder = new List<string>();
@@ -2931,7 +2946,8 @@ class UsageFile
         location = string.Join("\n", locs.ToArray());
 
         // 變更說明新增一列
-        int nr = lastRow + 1;
+        int nr = existRow > 0 ? existRow : lastRow + 1;
+        if (existRow > 0) notes.Add("「" + LogSheet + "」第 " + existRow + " 列已有 " + tool + ",改成更新那一列;「已使用」只加上和舊紀錄的差");
         DateTime o = odd.HasValue ? odd.Value : date;
         string desc = Family == "A1A2" ? "新增機台" : "(預排)(" + o.Year + "/" + o.Month.ToString("00") + "月)新增機台";
         string dfmt = Family == "A1A2" ? "yyyy-MM-dd" : "yyyy/MM/dd";
@@ -2963,10 +2979,14 @@ class UsageFile
             bool hasF = c != null && Child(c, "f") != null;
             double ov = 0;
             if (!hasF && old.Length > 0 && !double.TryParse(old, NumberStyles.Float, CultureInfo.InvariantCulture, out ov)) { notes.Add("「" + k[0] + "」" + ColLetters(us.UsedCol) + row + " 的內容「" + old + "」不是數字 (未寫)"); continue; }
-            UsageEdit e = new UsageEdit(); e.Sheet = k[0]; e.Row = row; e.Col = us.UsedCol; e.Cell = ColLetters(us.UsedCol) + row; e.Kind = "add"; e.Add = useCount[key];
-            e.Label = k[1] + " " + k[2]; e.Old = hasF ? "=公式" : old; e.New = hasF ? "公式+" + e.Add : (ov + e.Add).ToString(CultureInfo.InvariantCulture); e.Num = ov + e.Add;
+            int toAdd = useCount[key], left; string gk = Kx(k[2]);
+            if (oldLeft.TryGetValue(gk, out left) && left > 0) { int used = Math.Min(left, toAdd); oldLeft[gk] = left - used; toAdd -= used; }
+            if (toAdd == 0) continue;
+            UsageEdit e = new UsageEdit(); e.Sheet = k[0]; e.Row = row; e.Col = us.UsedCol; e.Cell = ColLetters(us.UsedCol) + row; e.Kind = "add"; e.Add = toAdd;
+            e.Label = k[1] + " " + k[2]; e.Old = hasF ? "=公式" : old; e.New = hasF ? "公式" + (toAdd > 0 ? "+" : "") + toAdd : (ov + toAdd).ToString(CultureInfo.InvariantCulture); e.Num = ov + toAdd;
             edits.Add(e);
         }
+        foreach (KeyValuePair<string, int> kv in oldLeft) if (kv.Value > 0) notes.Add("舊紀錄的氣體 " + kv.Key + " (" + kv.Value + " 個 port) 已不在 Book,「已使用」沒有扣除,請自行確認");
         return edits;
     }
 
@@ -2984,7 +3004,7 @@ class UsageFile
             else
             {
                 System.Xml.XmlElement f = Child(c, "f");
-                if (f != null) { f.InnerText = f.InnerText + "+" + e.Add; System.Xml.XmlElement v = Child(c, "v"); if (v != null) c.RemoveChild(v); if (c.HasAttribute("t")) c.RemoveAttribute("t"); }
+                if (f != null) { f.InnerText = f.InnerText + (e.Add >= 0 ? "+" : "") + e.Add; System.Xml.XmlElement v = Child(c, "v"); if (v != null) c.RemoveChild(v); if (c.HasAttribute("t")) c.RemoveAttribute("t"); }
                 else SetNum(d, c, e.Num);
             }
         }
@@ -3045,7 +3065,7 @@ class MainForm : Form
     Label lblPipe;
     const string NoChange = "(不變更)";
     const string DefaultSupply = "預排";   // 自動填寫分頁 Supply Status 的預設值
-    const string AppVersion = "B 1.94";     // 版本顯示 (視窗右上角),改版時修改這裡
+    const string AppVersion = "B 1.95";     // 版本顯示 (視窗右上角),改版時修改這裡
     TextBox tbToolQ, tbSupDate, tbSupTools;
     PdfDrawing pdf;                 // 匯入的單線圖
     List<string> pdfGases;          // 單線圖上的氣體 (GAS Name 只能選這些;null = 不限制)
@@ -3143,7 +3163,8 @@ class MainForm : Form
         BuildUpdateTab(tpU);
         BuildPdfTab(tpD);
         BuildFormTab(tpC);
-        if (fb[7] != null) fb[7].TextChanged += delegate { UpdateMailPreview(); };     // 排點日期改了,標題預覽跟著變
+        if (fb[1] != null) fb[1].TextChanged += delegate { SyncUsageFields(); };
+        if (fb[7] != null) fb[7].TextChanged += delegate { UpdateMailPreview(); SyncUsageFields(); };     // 排點日期改了,標題預覽跟著變
         foreach (TabPage tp2 in tabs.TabPages) RoundBox.WrapChildren(tp2);
         StretchPages();
         foreach (TabPage tp1 in tabs.TabPages) foreach (Control c1 in tp1.Controls) c1.Top += 12;   // 頁面上方多留空間
@@ -4542,6 +4563,25 @@ class MainForm : Form
         p.Controls.Add(lblUsage);
     }
 
+    // 自動填寫頁的機台碼、排點日期 → 同步到表單填入頁 (A1A2 日期用 2026-12-08,其他用 2026/12/08)
+    void SyncUsageFields()
+    {
+        try
+        {
+            if (tbUTool == null || tbUDate == null) return;
+            string t = fb[1].Text.Trim();
+            if (t.Length > 0 && tbUTool.Text != t) tbUTool.Text = t;
+            DateTime? d = ParseAnyDate(fb[7].Text);
+            if (d.HasValue)
+            {
+                string f = usageFile != null && usageFile.Family == "A1A2" ? "yyyy-MM-dd" : "yyyy/MM/dd";
+                string v = d.Value.ToString(f, CultureInfo.InvariantCulture);
+                if (tbUDate.Text != v) tbUDate.Text = v;
+            }
+        }
+        catch (Exception) { }
+    }
+
     void SetBookCards(string name)
     {
         bookCard.FileName = name; bookCard.Invalidate();
@@ -4564,6 +4604,7 @@ class MainForm : Form
         usageFile = u;
         usageCard.FileName = u.FileName; usageCard.Invalidate();
         tabs.SelectedIndex = 5;
+        SyncUsageFields();
         lblUsage.Text = "已讀取 (" + u.Family + "),變更說明分頁:" + u.LogSheet;
         SetStatus(true, "已讀取使用率檔 " + u.Family + "。請確認機台碼、排點日期,按「寫入使用率」。");
     }
@@ -4589,6 +4630,8 @@ class MainForm : Form
     {
         Match m = Regex.Match(t ?? "", @"(\d{4})\s*[/\-.]\s*(\d{1,2})\s*[/\-.]\s*(\d{1,2})");
         if (m.Success) { try { return new DateTime(int.Parse(m.Groups[1].Value), int.Parse(m.Groups[2].Value), int.Parse(m.Groups[3].Value)); } catch (Exception) { } }
+        m = Regex.Match(t ?? "", @"^\s*(\d{2})(\d{2})(\d{2})\s*$");
+        if (m.Success) { try { return new DateTime(2000 + int.Parse(m.Groups[1].Value), int.Parse(m.Groups[2].Value), int.Parse(m.Groups[3].Value)); } catch (Exception) { } }
         m = Regex.Match(t ?? "", @"^\s*(\d{4})(\d{2})(\d{2})\s*$");
         if (m.Success) { try { return new DateTime(int.Parse(m.Groups[1].Value), int.Parse(m.Groups[2].Value), int.Parse(m.Groups[3].Value)); } catch (Exception) { } }
         return null;
@@ -4609,7 +4652,6 @@ class MainForm : Form
         catch (Exception ex) { SetStatus(false, "讀取使用率檔失敗:" + ex.Message); return; }
         string gas, loc; List<string> notes; bool already;
         List<UsageEdit> edits = u.Plan(tool, bookFile.Rows, dt.Value, odd, out gas, out loc, out notes, out already);
-        if (already) { SetStatus(false, "「變更說明」已有 " + tool + " " + dt.Value.ToString("yyyy/MM/dd") + " 的紀錄,為避免「已使用」重複累加,沒有寫入。"); return; }
         if (edits.Count == 0)
         {
             SetStatus(false, "沒有可寫入的內容。" + string.Join(";", notes.ToArray()));
