@@ -11,7 +11,7 @@ using System.Windows.Forms;
 [assembly: AssemblyTitle("Quick book")]
 [assembly: AssemblyProduct("Quick book")]
 [assembly: AssemblyDescription("Excel 輔助工具:VMB 點位的篩選、填寫與整理")]
-[assembly: AssemblyVersion("1.89.0.0")]
+[assembly: AssemblyVersion("1.90.0.0")]
 
 // ===== 以晚期繫結 (late binding) 控制執行中的 Excel,不需要安裝任何元件 =====
 static class Xl
@@ -3034,7 +3034,7 @@ class MainForm : Form
     Label lblPipe;
     const string NoChange = "(不變更)";
     const string DefaultSupply = "預排";   // 自動填寫分頁 Supply Status 的預設值
-    const string AppVersion = "B 1.89";     // 版本顯示 (視窗右上角),改版時修改這裡
+    const string AppVersion = "B 1.90";     // 版本顯示 (視窗右上角),改版時修改這裡
     TextBox tbToolQ, tbSupDate, tbSupTools;
     PdfDrawing pdf;                 // 匯入的單線圖
     List<string> pdfGases;          // 單線圖上的氣體 (GAS Name 只能選這些;null = 不限制)
@@ -3328,11 +3328,11 @@ class MainForm : Form
         p.Controls.Add(clear); p.Controls.Add(reload); p.Controls.Add(copy);
 
         lblCand = L("最近 10 組閥箱 (差值小優先、其次剩餘少的)", 12, 322);
-        lblCand.AutoSize = false; lblCand.Size = new Size(360, 20);
+        lblCand.AutoSize = false; lblCand.Size = new Size(340, 20);
         p.Controls.Add(lblCand);
-        btnCandUp = new RoundButton { Text = "▲", Location = new Point(378, 318), Size = new Size(28, 24), Enabled = false };
+        btnCandUp = new RoundButton { Text = "▲", Location = new Point(366, 319), Size = new Size(26, 22), Enabled = false };
         btnCandUp.Click += delegate { ShowCandPage(candPage - 1); };
-        btnCandDown = new RoundButton { Text = "▼", Location = new Point(408, 318), Size = new Size(28, 24), Enabled = false };
+        btnCandDown = new RoundButton { Text = "▼", Location = new Point(394, 319), Size = new Size(26, 22), Enabled = false };
         btnCandDown.Click += delegate { ShowCandPage(candPage + 1); };
         p.Controls.Add(btnCandUp); p.Controls.Add(btnCandDown);
         ToolTip tipC = new ToolTip(); tipC.SetToolTip(btnCandUp, "上 10 組"); tipC.SetToolTip(btnCandDown, "下 10 組");
