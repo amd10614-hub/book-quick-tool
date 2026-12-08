@@ -11,7 +11,7 @@ using System.Windows.Forms;
 [assembly: AssemblyTitle("Quick book")]
 [assembly: AssemblyProduct("Quick book")]
 [assembly: AssemblyDescription("Excel 輔助工具:VMB 點位的篩選、填寫與整理")]
-[assembly: AssemblyVersion("1.82.0.0")]
+[assembly: AssemblyVersion("1.83.0.0")]
 
 // ===== 以晚期繫結 (late binding) 控制執行中的 Excel,不需要安裝任何元件 =====
 static class Xl
@@ -2474,7 +2474,7 @@ class MainForm : Form
     Label lblPipe;
     const string NoChange = "(不變更)";
     const string DefaultSupply = "預排";   // 自動填寫分頁 Supply Status 的預設值
-    const string AppVersion = "B 1.82";     // 版本顯示 (視窗右上角),改版時修改這裡
+    const string AppVersion = "B 1.83";     // 版本顯示 (視窗右上角),改版時修改這裡
     TextBox tbToolQ, tbSupDate, tbSupTools;
     PdfDrawing pdf;                 // 匯入的單線圖
     List<string> pdfGases;          // 單線圖上的氣體 (GAS Name 只能選這些;null = 不限制)
@@ -3351,9 +3351,29 @@ class MainForm : Form
                         }
                     if (match.Count == 0) match = byArea;
                 }
+                if (match.Count == 0) note += " 找不到符合「" + d.AreaCode + "/" + d.Floor + "」的 VMB Area,請手動選擇。";
+                // 單線圖上的氣體在目前選的區域沒有空位時 (例如 2%H2/Ar(EUV) 只在 L20 P1-EUV),自動加選有該氣體空位的區域
+                string scSel = cbScada.SelectedIndex > 0 ? (string)cbScada.SelectedItem : null;
+                string loSel = cbLoc.SelectedIndex > 0 ? (string)cbLoc.SelectedItem : null;
+                List<string> added = new List<string>();
+                if (match.Count > 0)
+                    foreach (string gname in pdfGases)
+                    {
+                        bool has0 = false;
+                        foreach (string[] r in avail)
+                            if (GasBaseEq(r[3], gname) && InList(match, r[2])) { has0 = true; break; }
+                        if (has0) continue;
+                        foreach (string[] r in avail)
+                        {
+                            if (!GasBaseEq(r[3], gname)) continue;
+                            if (scSel != null && !Eq(r[0], scSel)) continue;
+                            if (loSel != null && !Eq(r[1], loSel)) continue;
+                            if (!InList(match, r[2]) && InList(new List<string>(mcArea.Items), r[2])) { match.Add(r[2]); added.Add(r[2] + "(" + gname + ")"); }
+                        }
+                    }
                 mcArea.SetSelected(match);
                 UpdateGasList();
-                if (match.Count == 0) note += " 找不到符合「" + d.AreaCode + "/" + d.Floor + "」的 VMB Area,請手動選擇。";
+                if (added.Count > 0) note += " 已加選區域:" + string.Join("、", added.ToArray()) + "。";
                 List<string> missing = new List<string>();
                 foreach (string gname in pdfGases)
                 {
