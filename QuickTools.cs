@@ -11,7 +11,7 @@ using System.Windows.Forms;
 [assembly: AssemblyTitle("Quick book")]
 [assembly: AssemblyProduct("Quick book")]
 [assembly: AssemblyDescription("Excel 輔助工具:VMB 點位的篩選、填寫與整理")]
-[assembly: AssemblyVersion("1.91.0.0")]
+[assembly: AssemblyVersion("1.92.0.0")]
 
 // ===== 以晚期繫結 (late binding) 控制執行中的 Excel,不需要安裝任何元件 =====
 static class Xl
@@ -1519,6 +1519,7 @@ class RoundButton : Button
     static readonly string[] PrimaryTexts = new string[] { "3. 先篩選一次", "篩選並找最近點", "寫入", "執行移動", "執行篩選", "寫入表單", "預排 → 供氣中" };
     bool hover, down;
     public bool Primary;
+    public int Arrow;      // 1 = ▲、2 = ▼:畫成置中的三角形
 
     public RoundButton()
     {
@@ -1556,6 +1557,15 @@ class RoundButton : Button
         {
             using (SolidBrush b = new SolidBrush(fill)) g.FillPath(b, p);
             using (Pen pen = new Pen(border)) g.DrawPath(pen, p);
+        }
+        if (Arrow != 0)
+        {
+            float cx = (r.Left + r.Right) / 2f, cy = (r.Top + r.Bottom) / 2f, w = Math.Min(r.Width, r.Height) * 0.30f, h = w * 0.85f;
+            PointF[] tri = Arrow == 1
+                ? new PointF[] { new PointF(cx, cy - h), new PointF(cx - w, cy + h), new PointF(cx + w, cy + h) }
+                : new PointF[] { new PointF(cx, cy + h), new PointF(cx - w, cy - h), new PointF(cx + w, cy - h) };
+            using (SolidBrush ab = new SolidBrush(fore)) g.FillPolygon(ab, tri);
+            return;
         }
         Font f = new Font(Font.FontFamily, Font.Size, pri ? FontStyle.Bold : FontStyle.Regular);
         TextRenderer.DrawText(g, Text, f, new Rectangle(0, 0, Width, Height), fore,
@@ -3034,7 +3044,7 @@ class MainForm : Form
     Label lblPipe;
     const string NoChange = "(不變更)";
     const string DefaultSupply = "預排";   // 自動填寫分頁 Supply Status 的預設值
-    const string AppVersion = "B 1.91";     // 版本顯示 (視窗右上角),改版時修改這裡
+    const string AppVersion = "B 1.92";     // 版本顯示 (視窗右上角),改版時修改這裡
     TextBox tbToolQ, tbSupDate, tbSupTools;
     PdfDrawing pdf;                 // 匯入的單線圖
     List<string> pdfGases;          // 單線圖上的氣體 (GAS Name 只能選這些;null = 不限制)
@@ -3330,9 +3340,9 @@ class MainForm : Form
         lblCand = L("最近 10 組閥箱 (差值小優先、其次剩餘少的)", 12, 322);
         lblCand.AutoSize = false; lblCand.Size = new Size(305, 20);
         p.Controls.Add(lblCand);
-        btnCandUp = new RoundButton { Text = "▲", Location = new Point(328, 319), Size = new Size(26, 22), Enabled = false };
+        btnCandUp = new RoundButton { Arrow = 1, Text = "", Location = new Point(328, 319), Size = new Size(26, 22), Enabled = false };
         btnCandUp.Click += delegate { ShowCandPage(candPage - 1); };
-        btnCandDown = new RoundButton { Text = "▼", Location = new Point(356, 319), Size = new Size(26, 22), Enabled = false };
+        btnCandDown = new RoundButton { Arrow = 2, Text = "", Location = new Point(356, 319), Size = new Size(26, 22), Enabled = false };
         btnCandDown.Click += delegate { ShowCandPage(candPage + 1); };
         p.Controls.Add(btnCandUp); p.Controls.Add(btnCandDown);
         ToolTip tipC = new ToolTip(); tipC.SetToolTip(btnCandUp, "上 10 組"); tipC.SetToolTip(btnCandDown, "下 10 組");
