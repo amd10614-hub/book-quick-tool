@@ -11,7 +11,7 @@ using System.Windows.Forms;
 [assembly: AssemblyTitle("Quick book")]
 [assembly: AssemblyProduct("Quick book")]
 [assembly: AssemblyDescription("Excel 輔助工具:VMB 點位的篩選、填寫與整理")]
-[assembly: AssemblyVersion("1.88.0.0")]
+[assembly: AssemblyVersion("1.89.0.0")]
 
 // ===== 以晚期繫結 (late binding) 控制執行中的 Excel,不需要安裝任何元件 =====
 static class Xl
@@ -3034,7 +3034,7 @@ class MainForm : Form
     Label lblPipe;
     const string NoChange = "(不變更)";
     const string DefaultSupply = "預排";   // 自動填寫分頁 Supply Status 的預設值
-    const string AppVersion = "B 1.88";     // 版本顯示 (視窗右上角),改版時修改這裡
+    const string AppVersion = "B 1.89";     // 版本顯示 (視窗右上角),改版時修改這裡
     TextBox tbToolQ, tbSupDate, tbSupTools;
     PdfDrawing pdf;                 // 匯入的單線圖
     List<string> pdfGases;          // 單線圖上的氣體 (GAS Name 只能選這些;null = 不限制)
@@ -3328,14 +3328,15 @@ class MainForm : Form
         p.Controls.Add(clear); p.Controls.Add(reload); p.Controls.Add(copy);
 
         lblCand = L("最近 10 組閥箱 (差值小優先、其次剩餘少的)", 12, 322);
-        lblCand.AutoSize = false; lblCand.Size = new Size(424, 20);
+        lblCand.AutoSize = false; lblCand.Size = new Size(360, 20);
         p.Controls.Add(lblCand);
-        btnCandUp = new RoundButton { Text = "上10組", Location = new Point(346, 344), Size = new Size(90, 34), Enabled = false };
+        btnCandUp = new RoundButton { Text = "▲", Location = new Point(378, 318), Size = new Size(28, 24), Enabled = false };
         btnCandUp.Click += delegate { ShowCandPage(candPage - 1); };
-        btnCandDown = new RoundButton { Text = "下10組", Location = new Point(346, 384), Size = new Size(90, 34), Enabled = false };
+        btnCandDown = new RoundButton { Text = "▼", Location = new Point(408, 318), Size = new Size(28, 24), Enabled = false };
         btnCandDown.Click += delegate { ShowCandPage(candPage + 1); };
         p.Controls.Add(btnCandUp); p.Controls.Add(btnCandDown);
-        lbCand = new ListBox { Location = new Point(12, 344), Size = new Size(328, 156), IntegralHeight = false, Font = new Font("Microsoft JhengHei UI", 9f) };
+        ToolTip tipC = new ToolTip(); tipC.SetToolTip(btnCandUp, "上 10 組"); tipC.SetToolTip(btnCandDown, "下 10 組");
+        lbCand = new ListBox { Location = new Point(12, 344), Size = new Size(424, 156), IntegralHeight = false, Font = new Font("Microsoft JhengHei UI", 9f) };
         lbCand.SelectedIndexChanged += delegate
         {
             if (suppressSelect) return;
