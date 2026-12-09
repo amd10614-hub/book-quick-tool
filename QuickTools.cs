@@ -11,7 +11,7 @@ using System.Windows.Forms;
 [assembly: AssemblyTitle("Quick book")]
 [assembly: AssemblyProduct("Quick book")]
 [assembly: AssemblyDescription("Excel 輔助工具:VMB 點位的篩選、填寫與整理")]
-[assembly: AssemblyVersion("2.15.0.0")]
+[assembly: AssemblyVersion("2.16.0.0")]
 
 // ===== 以晚期繫結 (late binding) 控制執行中的 Excel,不需要安裝任何元件 =====
 static class Xl
@@ -2471,7 +2471,7 @@ class BookRow
 
 class BookFile
 {
-    public string FileName = "", Sheet = "";
+    public string FileName = "", Sheet = "", Path = "";
     public List<BookRow> Rows = new List<BookRow>();
 
     static List<string> SheetNames(Dictionary<string, byte[]> z)
@@ -2541,7 +2541,7 @@ class BookFile
             string sp;
             try { sp = SgForm.SheetPathOf(z, sheet); } catch (Exception) { continue; }
             if (!z.ContainsKey(sp)) continue;
-            BookFile bf = new BookFile(); bf.FileName = System.IO.Path.GetFileName(path); bf.Sheet = sheet; cAreaCol = 0;
+            BookFile bf = new BookFile(); bf.FileName = System.IO.Path.GetFileName(path); bf.Path = path; bf.Sheet = sheet; cAreaCol = 0;
             int cCode = 0, cTool = 0, cGas = 0, cStick = 0, cCh = 0, cP = 0, cF = 0, cSup = 0, headerRow = 0, curRow = -1;
             Dictionary<int, string> cur = new Dictionary<int, string>();
             bool found = false;
@@ -3116,6 +3116,120 @@ class UsageFile
         }
     }
 
+    // ---- 把變更說明裡這台機台的列 (Date ~ Description) 畫成圖片 ----
+    List<Color?> FillTable()
+    {
+        List<Color?> fills = new List<Color?>(), xfFill = new List<Color?>();
+        if (!z.ContainsKey("xl/styles.xml")) return xfFill;
+        System.Xml.XmlDocument d = SgForm.Xml(z["xl/styles.xml"]);
+        foreach (System.Xml.XmlNode fs in d.GetElementsByTagName("fills"))
+            foreach (System.Xml.XmlNode f in fs.ChildNodes)
+            {
+                Color? col = null;
+                foreach (System.Xml.XmlNode pf in f.ChildNodes)
+                {
+                    if (pf.LocalName != "patternFill" || ((System.Xml.XmlElement)pf).GetAttribute("patternType") != "solid") continue;
+                    foreach (System.Xml.XmlNode fg in pf.ChildNodes)
+                    {
+                        System.Xml.XmlElement fe = fg as System.Xml.XmlElement;
+                        if (fe == null || fe.LocalName != "fgColor") continue;
+                        string rgb = fe.GetAttribute("rgb");
+                        if (rgb.Length == 8) { try { Color c = Color.FromArgb(Convert.ToInt32(rgb.Substring(2, 2), 16), Convert.ToInt32(rgb.Substring(4, 2), 16), Convert.ToInt32(rgb.Substring(6, 2), 16)); if (rgb.Substring(0, 2) != "00") col = c; } catch (Exception) { } }
+                    }
+                }
+                fills.Add(col);
+            }
+        foreach (System.Xml.XmlNode cx in d.GetElementsByTagName("cellXfs"))
+            foreach (System.Xml.XmlNode xf in cx.ChildNodes)
+            {
+                System.Xml.XmlElement e = xf as System.Xml.XmlElement; if (e == null || e.LocalName != "xf") continue;
+                int id; Color? c2 = null;
+                if (int.TryParse(e.GetAttribute("fillId"), out id) && id >= 0 && id < fills.Count) c2 = fills[id];
+                xfFill.Add(c2);
+            }
+        return xfFill;
+    }
+
+    public Bitmap RenderLog(string tool, out string err)
+    {
+        err = "";
+        System.Xml.XmlDocument d = Doc(LogSheet);
+        List<Color?> xfFill = FillTable();
+        int nc = cDesc - cDate + 1;
+        double[] wch = new double[nc]; for (int i = 0; i < nc; i++) wch[i] = 9;
+        foreach (System.Xml.XmlNode cs in d.GetElementsByTagName("cols"))
+            foreach (System.Xml.XmlNode cn in cs.ChildNodes)
+            {
+                System.Xml.XmlElement ce = cn as System.Xml.XmlElement; if (ce == null) continue;
+                int mn, mx; double w;
+                if (!int.TryParse(ce.GetAttribute("min"), out mn) || !int.TryParse(ce.GetAttribute("max"), out mx)) continue;
+                if (!double.TryParse(ce.GetAttribute("width"), NumberStyles.Float, CultureInfo.InvariantCulture, out w)) continue;
+                for (int c = Math.Max(mn, cDate); c <= Math.Min(mx, cDesc); c++) wch[c - cDate] = w;
+            }
+        int[] wpx = new int[nc]; for (int i = 0; i < nc; i++) wpx[i] = (int)Math.Max(48, Math.Min(620, wch[i] * 7 + 5));
+        string dfmt = Family == "A1A2" ? "yyyy-MM-dd" : "yyyy/MM/dd";
+        List<string[]> rows = new List<string[]>(); List<Color?[]> rf = new List<Color?[]>();
+        string[] hdr = null; Color?[] hf = null;
+        foreach (System.Xml.XmlNode n in SheetDataNode(d).ChildNodes)
+        {
+            System.Xml.XmlElement re = n as System.Xml.XmlElement; if (re == null || re.LocalName != "row") continue;
+            int rn = RowOf(re);
+            string[] t = new string[nc]; Color?[] f = new Color?[nc]; string tc = "";
+            for (int i = 0; i < nc; i++) t[i] = "";
+            foreach (System.Xml.XmlNode cn in re.ChildNodes)
+            {
+                System.Xml.XmlElement ce = cn as System.Xml.XmlElement; if (ce == null || ce.LocalName != "c") continue;
+                int col = ColOfRef(ce.GetAttribute("r")); if (col < cDate || col > cDesc) continue;
+                string tx = Text(ce);
+                if (IsDateCell(ce) && ce.GetAttribute("t") != "s" && ce.GetAttribute("t") != "inlineStr")
+                { double v; if (double.TryParse(tx, NumberStyles.Float, CultureInfo.InvariantCulture, out v)) { try { tx = new DateTime(1899, 12, 30).AddDays(v).ToString(dfmt, CultureInfo.InvariantCulture); } catch (Exception) { } } }
+                t[col - cDate] = tx.Replace("\r", "").TrimEnd();
+                int s; if (int.TryParse(ce.GetAttribute("s"), out s) && s >= 0 && s < xfFill.Count) f[col - cDate] = xfFill[s];
+                if (col == cTool) tc = tx;
+            }
+            if (rn == 1) { hdr = t; hf = f; }
+            else if (rn >= 2 && Regex.Replace(tc, @"\s", "").Equals(tool, StringComparison.OrdinalIgnoreCase)) { rows.Add(t); rf.Add(f); }
+        }
+        if (hdr == null) { err = "使用率檔的「" + LogSheet + "」找不到標題列。"; return null; }
+        if (rows.Count == 0) { err = "使用率檔的「" + LogSheet + "」沒有機台 " + tool + " (請先按「寫入使用率」)。"; return null; }
+        rows.Insert(0, hdr); rf.Insert(0, hf);
+        Font font = new Font("Microsoft JhengHei UI", 10f), bold = new Font("Microsoft JhengHei UI", 10f, FontStyle.Bold);
+        const TextFormatFlags fl = TextFormatFlags.WordBreak | TextFormatFlags.NoPadding | TextFormatFlags.Left | TextFormatFlags.VerticalCenter;
+        int[] hpx = new int[rows.Count]; int total = 0, totalH = 0;
+        for (int i = 0; i < nc; i++) total += wpx[i];
+        for (int r = 0; r < rows.Count; r++)
+        {
+            int h = 26;
+            for (int i = 0; i < nc; i++)
+                if (rows[r][i].Length > 0) h = Math.Max(h, TextRenderer.MeasureText(rows[r][i], r == 0 ? bold : font, new Size(wpx[i] - 10, 0), fl & ~TextFormatFlags.VerticalCenter).Height + 10);
+            hpx[r] = h; totalH += h;
+        }
+        Bitmap bmp = new Bitmap(total + 1, totalH + 1);
+        using (Graphics g = Graphics.FromImage(bmp))
+        {
+            g.Clear(Color.White);
+            using (Pen pen = new Pen(Color.FromArgb(166, 166, 166)))
+            {
+                int y = 0;
+                for (int r = 0; r < rows.Count; r++)
+                {
+                    int x = 0;
+                    for (int i = 0; i < nc; i++)
+                    {
+                        Rectangle rc = new Rectangle(x, y, wpx[i], hpx[r]);
+                        Color bg = rf[r][i].HasValue ? rf[r][i].Value : (r == 0 ? Color.FromArgb(242, 242, 242) : Color.White);
+                        using (SolidBrush b = new SolidBrush(bg)) g.FillRectangle(b, rc);
+                        g.DrawRectangle(pen, rc);
+                        TextRenderer.DrawText(g, rows[r][i], r == 0 ? bold : font, new Rectangle(x + 5, y + 2, wpx[i] - 10, hpx[r] - 4), Color.Black, fl | (r == 0 ? TextFormatFlags.HorizontalCenter : 0));
+                        x += wpx[i];
+                    }
+                    y += hpx[r];
+                }
+            }
+        }
+        return bmp;
+    }
+
     public void Save(List<UsageEdit> edits)
     {
         ApplyToXml(edits);
@@ -3516,7 +3630,7 @@ class MainForm : Form
     Label lblPipe;
     const string NoChange = "(不變更)";
     const string DefaultSupply = "預排";   // 自動填寫分頁 Supply Status 的預設值
-    const string AppVersion = "B 2.15";     // 版本顯示 (視窗右上角),改版時修改這裡
+    const string AppVersion = "B 2.16";     // 版本顯示 (視窗右上角),改版時修改這裡
     TextBox tbToolQ, tbSupDate, tbSupTools;
     PdfDrawing pdf;                 // 匯入的單線圖
     List<string> pdfGases;          // 單線圖上的氣體 (GAS Name 只能選這些;null = 不限制)
@@ -3930,6 +4044,9 @@ class MainForm : Form
         Button clearFilterBtn = new RoundButton { Text = "清除篩選", Location = new Point(274, 322), Size = new Size(76, 32) };
         clearFilterBtn.Click += delegate { Run(ClearFilter); };
         p.Controls.Add(clearFilterBtn);
+        Button picBtn = new RoundButton { Text = "輸出圖片", Location = new Point(354, 322), Size = new Size(82, 32) };
+        picBtn.Click += delegate { Run(delegate { ExportBookPicture("tool"); }); };
+        p.Controls.Add(picBtn);
 
         p.Controls.Add(new Label
         {
@@ -4056,12 +4173,15 @@ class MainForm : Form
         upd.Click += delegate { Run(UpdateSupplyFile); };
         Button rel = new RoundButton { Text = "重新載入已供氣.xlsx", Location = new Point(230, 484), Size = new Size(206, 34) };
         rel.Click += delegate { Run(ReloadSupply); };
-        Button flt = new RoundButton { Text = "篩選供氣機台", Location = new Point(12, 526), Size = new Size(133, 34) };
+        Button flt = new RoundButton { Text = "篩選供氣機台", Location = new Point(12, 526), Size = new Size(100, 34) };
         flt.Click += delegate { Run(FilterSupplyTools); };
-        Button pink = new RoundButton { Text = "預排 → 供氣中", Location = new Point(157, 526), Size = new Size(133, 34), Primary = true };
+        Button pink = new RoundButton { Text = "預排 → 供氣中", Location = new Point(120, 526), Size = new Size(100, 34), Primary = true };
         pink.Click += delegate { Run(SupplyToBook); };
-        Button clr = new RoundButton { Text = "清除篩選", Location = new Point(302, 526), Size = new Size(133, 34) };
+        Button clr = new RoundButton { Text = "清除篩選", Location = new Point(228, 526), Size = new Size(100, 34) };
         clr.Click += delegate { Run(ClearFilter); };
+        Button img2 = new RoundButton { Text = "輸出圖片", Location = new Point(336, 526), Size = new Size(100, 34) };
+        img2.Click += delegate { Run(delegate { ExportBookPicture("supply"); }); };
+        p.Controls.Add(img2);
         p.Controls.Add(upd); p.Controls.Add(rel); p.Controls.Add(flt); p.Controls.Add(pink); p.Controls.Add(clr);
         p.Controls.Add(new RichHint { Location = new Point(12, 568), Size = new Size(424, 20), Text = "提醒: 請{打開}book檔  請{關閉}已供氣機台" });
     }
@@ -5315,6 +5435,9 @@ class MainForm : Form
         Button wu = new RoundButton { Text = "寫入使用率", Location = new Point(12, 466), Size = new Size(130, 34), Primary = true };
         wu.Click += delegate { Run(WriteUsage); };
         p.Controls.Add(wu);
+        Button wuImg = new RoundButton { Text = "輸出使用率圖片", Location = new Point(150, 466), Size = new Size(150, 34) };
+        wuImg.Click += delegate { Run(ExportUsagePicture); };
+        p.Controls.Add(wuImg);
         lblUsage = new NoteBox { Location = new Point(12, 508), Size = new Size(424, 34) };          // 使用率填入狀態說明 2 行
         p.Controls.Add(lblUsage);
     }
@@ -6627,6 +6750,75 @@ class MainForm : Form
         Xl.Call(lastWs, "Activate");
         object cell = Xl.Get(Xl.Get(lastWs, "Cells"), "Item", c.Row, lastStickCol);
         Xl.Call(Xl.App(), "Goto", cell, true);
+    }
+
+    // 篩選後的 Book (標題列 ~ 最後一列,GAS TYPE ~ Supply Date) 輸出成圖片,存在 Book 同資料夾並複製到剪貼簿
+    void ExportBookPicture(string kind)
+    {
+        SheetData sd = SheetData.Load(null);
+        string name;
+        if (kind == "supply") name = "已供氣_" + DateTime.Today.ToString("yyyyMMdd") + ".png";
+        else
+        {
+            string t = Regex.Replace(fb[1].Text ?? "", @"[\\/:*?""<>|\s]", "");
+            if (t.Length == 0) { SetStatus(false, "請先在「機台碼」欄填入機台碼 (檔名用「機台碼_book.png」)。"); return; }
+            name = t + "_book.png";
+        }
+        int c1, c2;
+        if (!sd.Find("GAS TYPE", out c1)) c1 = sd.C0;
+        if (!sd.Find("Supply Date", out c2)) c2 = sd.LastCol;
+        if (c2 < c1) { int tmp = c1; c1 = c2; c2 = tmp; }
+        if (sd.LastRow <= sd.HR) { SetStatus(false, "標題列下方沒有資料。"); return; }
+        string dir = "";
+        try { dir = Convert.ToString(Xl.Get(Xl.Get(Xl.App(), "ActiveWorkbook"), "Path")); } catch (Exception) { }
+        if (dir.Length == 0 || !System.IO.Directory.Exists(dir)) { dir = bookFile != null && bookFile.Path.Length > 0 ? System.IO.Path.GetDirectoryName(bookFile.Path) : ""; }
+        if (dir.Length == 0 || !System.IO.Directory.Exists(dir)) dir = Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory);
+        string path = System.IO.Path.Combine(dir, name);
+        object ws = sd.Ws;
+        object rng = Xl.Get(ws, "Range", XlCol(c1) + sd.TopHR + ":" + XlCol(c2) + sd.LastRow);
+        double w = Convert.ToDouble(Xl.Get(rng, "Width")), h = Convert.ToDouble(Xl.Get(rng, "Height"));
+        Xl.Call(rng, "CopyPicture", 1, -4147);                      // 依畫面所見 (隱藏的列不會出現),圖片格式
+        object co = Xl.Call(Xl.Get(ws, "ChartObjects"), "Add", 0.0, 0.0, w + 2, h + 2);
+        try
+        {
+            object ch = Xl.Get(co, "Chart");
+            try { Xl.Set(Xl.Get(Xl.Get(Xl.Get(ch, "ChartArea"), "Format"), "Line"), "Visible", 0); } catch (Exception) { }
+            Xl.Call(ch, "Paste");
+            if (System.IO.File.Exists(path)) System.IO.File.Delete(path);
+            Xl.Call(ch, "Export", path, "PNG");
+        }
+        finally { try { Xl.Call(co, "Delete"); } catch (Exception) { } try { Xl.Set(Xl.App(), "CutCopyMode", false); } catch (Exception) { } }
+        if (!System.IO.File.Exists(path)) { SetStatus(false, "Excel 沒有產生圖片 (範圍可能太大)。"); return; }
+        bool clip = CopyImageFile(path);
+        SetStatus(true, "已輸出圖片:" + path + (clip ? ",並複製到剪貼簿。" : "。(剪貼簿複製失敗)"));
+    }
+
+    static string XlCol(int n) { string s = ""; while (n > 0) { int m = (n - 1) % 26; s = (char)('A' + m) + s; n = (n - 1) / 26; } return s; }
+
+    static bool CopyImageFile(string path)
+    {
+        try { using (Image im = Image.FromFile(path)) { Clipboard.SetImage(new Bitmap(im)); } return true; }
+        catch (Exception) { return false; }
+    }
+
+    // 使用率檔「變更說明」裡這台機台的列 (Date ~ Description) 輸出成圖片,存在使用率檔同資料夾並複製到剪貼簿
+    void ExportUsagePicture()
+    {
+        if (usageFile == null) { SetStatus(false, "請先拖入使用率 xlsx。"); return; }
+        string tool = UsageToolCode();
+        if (tool.Length == 0) { SetStatus(false, "請在「機台碼」欄輸入機台碼 (或先匯入表單/單線圖)。"); return; }
+        UsageFile u;
+        try { u = UsageFile.Load(usageFile.Path); }
+        catch (Exception ex) { SetStatus(false, "讀取使用率檔失敗:" + ex.Message); return; }
+        string err; Bitmap bmp = u.RenderLog(tool, out err);
+        if (bmp == null) { SetStatus(false, err); return; }
+        string path = System.IO.Path.Combine(System.IO.Path.GetDirectoryName(u.Path), Regex.Replace(tool, @"[\\/:*?""<>|\s]", "") + "_使用率.png");
+        using (bmp)
+        {
+            bmp.Save(path, System.Drawing.Imaging.ImageFormat.Png);
+            bool clip = true; try { Clipboard.SetImage(bmp); } catch (Exception) { clip = false; }
+            SetStatus(true, "已輸出使用率圖片:" + path + (clip ? ",並複製到剪貼簿。" : "。(剪貼簿複製失敗)"));
+        }
     }
 
     void ClearFilter()
