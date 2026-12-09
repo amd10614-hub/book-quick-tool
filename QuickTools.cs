@@ -11,7 +11,7 @@ using System.Windows.Forms;
 [assembly: AssemblyTitle("Quick book")]
 [assembly: AssemblyProduct("Quick book")]
 [assembly: AssemblyDescription("Excel 輔助工具:VMB 點位的篩選、填寫與整理")]
-[assembly: AssemblyVersion("1.99.0.0")]
+[assembly: AssemblyVersion("2.00.0.0")]
 
 // ===== 以晚期繫結 (late binding) 控制執行中的 Excel,不需要安裝任何元件 =====
 static class Xl
@@ -3416,7 +3416,7 @@ class MainForm : Form
     Label lblPipe;
     const string NoChange = "(不變更)";
     const string DefaultSupply = "預排";   // 自動填寫分頁 Supply Status 的預設值
-    const string AppVersion = "B 1.99";     // 版本顯示 (視窗右上角),改版時修改這裡
+    const string AppVersion = "B 2.00";     // 版本顯示 (視窗右上角),改版時修改這裡
     TextBox tbToolQ, tbSupDate, tbSupTools;
     PdfDrawing pdf;                 // 匯入的單線圖
     List<string> pdfGases;          // 單線圖上的氣體 (GAS Name 只能選這些;null = 不限制)
@@ -4028,13 +4028,39 @@ class MainForm : Form
         return l;
     }
 
-    List<SupCmp> BuildSupplyCompare(List<BookEnt> book)
+    // Book 的種類 → 機台碼第六位的限制:A1A2:1~6 (1、2 = A1 3F;3 = 5F;4、5 = A2 3F;6 = 5F);A3:L (3F)、M (5F);A3-2:P (3F)、Q (5F)
+    static string BookFamily(string name)
+    {
+        name = name ?? "";
+        if (name.IndexOf("A3-2", StringComparison.OrdinalIgnoreCase) >= 0) return "A3-2";
+        if (Regex.IsMatch(name, @"A1\s*-?\s*A2", RegexOptions.IgnoreCase)) return "A1A2";
+        if (Regex.IsMatch(name, @"(^|[^A-Za-z0-9])A3(?![-\d])", RegexOptions.IgnoreCase)) return "A3";
+        return "";
+    }
+    static string FamLetters(string fam) { return fam == "A1A2" ? "123456" : fam == "A3" ? "LM" : fam == "A3-2" ? "PQ" : ""; }
+    static bool ToolInFamily(string tool, string fam)
+    {
+        string L = FamLetters(fam);
+        if (L.Length == 0) return true;
+        string t = Regex.Replace(tool ?? "", @"\s", "");
+        return t.Length >= 6 && L.IndexOf(char.ToUpperInvariant(t[5])) >= 0;
+    }
+    string SupplyBookFamily(SheetData sd)
+    {
+        string n = sd != null && sd.BookName.Length > 0 ? sd.BookName : (bookFile != null ? bookFile.FileName : "");
+        string f = BookFamily(n);
+        if (f.Length == 0 && bookFile != null) f = BookFamily(bookFile.FileName);
+        return f;
+    }
+
+    List<SupCmp> BuildSupplyCompare(List<BookEnt> book, string fam)
     {
         List<SupCmp> res = new List<SupCmp>();
         Dictionary<string, List<BookEnt>> byTool = new Dictionary<string, List<BookEnt>>();
         foreach (BookEnt e in book) { string k = K(e.Tool); if (!byTool.ContainsKey(k)) byTool[k] = new List<BookEnt>(); byTool[k].Add(e); }
         foreach (string tool in supplyFile.Tools())
         {
+            if (!ToolInFamily(tool, fam)) continue;       // 這份 Book 只比對機台碼第六位符合的機台
             List<BookEnt> es;
             if (!byTool.TryGetValue(K(tool), out es))
             { SupCmp c0 = new SupCmp(); c0.Tool = tool; c0.Gas = "-"; c0.Action = "Book 沒有這台"; c0.Kind = "skip"; res.Add(c0); continue; }
@@ -4069,7 +4095,8 @@ class MainForm : Form
         SheetData sd; List<BookEnt> book;
         try { book = BookEntries(out sd); }
         catch (Exception ex) { SetStatus(true, "已讀取已供氣機台 " + supplyFile.Tools().Count + " 台。" + ex.Message + " 才能比對。"); return; }
-        List<SupCmp> cmpL = BuildSupplyCompare(book);
+        string fam = SupplyBookFamily(sd);
+        List<SupCmp> cmpL = BuildSupplyCompare(book, fam);
         int set = 0, dat = 0, ok = 0, noBook = 0, skip = 0;
         lvSup.BeginUpdate();
         foreach (SupCmp c in cmpL)
@@ -4083,7 +4110,8 @@ class MainForm : Form
             lvSup.Items.Add(it);
         }
         lvSup.EndUpdate();
-        SetStatus(true, "已供氣機台 " + supplyFile.Tools().Count + " 台;Book 來源:" + (sd != null ? "Excel" + (sd.BookName.Length > 0 ? " (" + sd.BookName + ")" : "") : "拖入的檔案 (唯讀)")
+        int inFam = 0; foreach (string t in supplyFile.Tools()) if (ToolInFamily(t, fam)) inFam++;
+        SetStatus(true, (fam.Length > 0 ? fam + " Book,只比對機台碼第六位為「" + FamLetters(fam) + "」的機台 " + inFam + " 台 (檔案共 " + supplyFile.Tools().Count + " 台)" : "無法由檔名判斷 A1A2 / A3 / A3-2,比對全部 " + supplyFile.Tools().Count + " 台") + ";Book 來源:" + (sd != null ? "Excel" + (sd.BookName.Length > 0 ? " (" + sd.BookName + ")" : "") : "拖入的檔案 (唯讀)")
             + "。可改成供氣中 " + set + " 列、補日期 " + dat + " 列、已是供氣中 " + ok + " 列、不改 " + skip + " 列、Book 沒有的機台 " + noBook + " 台。");
     }
 
@@ -4093,9 +4121,10 @@ class MainForm : Form
         if (supplyFile == null) { SetStatus(false, "請先拖入已供氣機台 xlsx。"); return; }
         SheetData sd; List<BookEnt> book = BookEntries(out sd);
         Dictionary<string, List<string>> bg = new Dictionary<string, List<string>>();
+        string famU = SupplyBookFamily(sd);
         foreach (BookEnt e in book)
         {
-            if (e.Gas.Length == 0) continue;
+            if (e.Gas.Length == 0 || !ToolInFamily(e.Tool, famU)) continue;
             string k = K(e.Tool); List<string> l;
             if (!bg.TryGetValue(k, out l)) { l = new List<string>(); bg[k] = l; }
             if (!l.Contains(e.Gas)) l.Add(e.Gas);
@@ -4129,7 +4158,7 @@ class MainForm : Form
         if (supplyFile == null) { SetStatus(false, "請先拖入已供氣機台 xlsx。"); return; }
         SheetData sd; List<BookEnt> book = BookEntries(out sd);
         if (sd == null) { SetStatus(false, "要寫入 Book,請先用 Excel 開啟 Book (目前只讀到拖入的檔案)。"); return; }
-        List<SupCmp> cmpL = BuildSupplyCompare(book);
+        List<SupCmp> cmpL = BuildSupplyCompare(book, SupplyBookFamily(sd));
         List<SupCmp> todo = new List<SupCmp>();
         int set = 0, dat = 0;
         foreach (SupCmp c in cmpL) if (c.Kind == "set" || c.Kind == "date") { todo.Add(c); if (c.Kind == "set") set++; else dat++; }
