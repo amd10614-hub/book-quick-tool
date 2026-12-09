@@ -11,7 +11,7 @@ using System.Windows.Forms;
 [assembly: AssemblyTitle("Quick book")]
 [assembly: AssemblyProduct("Quick book")]
 [assembly: AssemblyDescription("Excel 輔助工具:VMB 點位的篩選、填寫與整理")]
-[assembly: AssemblyVersion("2.10.0.0")]
+[assembly: AssemblyVersion("2.11.0.0")]
 
 // ===== 以晚期繫結 (late binding) 控制執行中的 Excel,不需要安裝任何元件 =====
 static class Xl
@@ -3134,7 +3134,7 @@ class UsageFile
 class SupRow
 {
     public int Row;
-    public string Tool = "", Gas = "", Status = "", DateText = "";
+    public string Tool = "", Gas = "", Status = "", DateText = "", BookState = "";
     public DateTime? Date;
     public bool IsAll, IsOther;                 // IsAll = GAS Name 空白 (整台);IsOther = 「其他氣體」(該機台沒另外列出的氣體)
     public List<string> Excl = new List<string>();   // 「其他氣體(除 X)」的 X
@@ -3216,6 +3216,7 @@ class SupplyFile
                 else if (col == 2) r.Gas = tx;
                 else if (col == 3) r.Status = tx;
                 else if (col == 4) dRaw = tx;
+                else if (col == 5) r.BookState = tx;
             }
             if (r.Tool.Length == 0 || Regex.IsMatch(r.Tool, @"^【.*】$")) continue;      // 區域橫列不是機台
             r.DateText = dRaw; r.Date = ParseDate(dRaw);
@@ -3434,12 +3435,23 @@ class SupplyFile
     // 「book更新狀態」欄 (E) 填 Y;rows = 檔案裡的列號
     public void MarkBookUpdated(List<int> rows)
     {
-        HashSet<int> want = new HashSet<int>(rows);
+        Dictionary<int, string> m = new Dictionary<int, string>();
+        foreach (int r in rows) m[r] = "Y";
+        MarkStatus(m);
+    }
+
+    // 「book更新狀態」欄 (E):列號 → 文字 (空字串 = 清空)
+    public void MarkStatus(Dictionary<int, string> want)
+    {
         foreach (System.Xml.XmlNode n in doc.GetElementsByTagName("row"))
         {
             System.Xml.XmlElement re = (System.Xml.XmlElement)n;
             int rn; int.TryParse(re.GetAttribute("r"), out rn);
-            if (want.Contains(rn)) SetInline(GetCell(re, 5), "Y");
+            string v;
+            if (!want.TryGetValue(rn, out v)) continue;
+            System.Xml.XmlElement ce = GetCell(re, 5);
+            if (v.Length > 0) SetInline(ce, v);
+            else { while (ce.HasChildNodes) ce.RemoveChild(ce.FirstChild); if (ce.HasAttribute("t")) ce.RemoveAttribute("t"); }
         }
         Dictionary<string, byte[]> parts = new Dictionary<string, byte[]>(StringComparer.OrdinalIgnoreCase);
         using (System.IO.MemoryStream ms = new System.IO.MemoryStream())
@@ -3482,7 +3494,7 @@ class MainForm : Form
     Label lblPipe;
     const string NoChange = "(不變更)";
     const string DefaultSupply = "預排";   // 自動填寫分頁 Supply Status 的預設值
-    const string AppVersion = "B 2.10";     // 版本顯示 (視窗右上角),改版時修改這裡
+    const string AppVersion = "B 2.11";     // 版本顯示 (視窗右上角),改版時修改這裡
     TextBox tbToolQ, tbSupDate, tbSupTools;
     PdfDrawing pdf;                 // 匯入的單線圖
     List<string> pdfGases;          // 單線圖上的氣體 (GAS Name 只能選這些;null = 不限制)
@@ -4226,7 +4238,7 @@ class MainForm : Form
         }
         else sb.AppendLine("1. 沒有需要展開的列。");
         sb.AppendLine("2. 依機台碼第六位分區 (A1 / A2 / A3 / A3-2) 並同樓層排在一起,每區最上方加一列「【區域】」橫列。");
-        sb.AppendLine("3. 對到 Book 且 Book 已是供氣中的列,「book更新狀態」填 Y。");
+        sb.AppendLine("3. 對到 Book 且 Book 已是供氣中的列,「book更新狀態」填 Y;Book 沒有的機台標「book無」。");
         sb.AppendLine();
         sb.AppendLine("會直接覆蓋原檔 (不留備份),確定?");
         if (MessageBox.Show(this, sb.ToString(), "更新已供氣機台", MessageBoxButtons.OKCancel, MessageBoxIcon.Question) != DialogResult.OK) { SetStatus(true, "已取消。"); return; }
@@ -4241,12 +4253,23 @@ class MainForm : Form
                 bool isDone = c.Kind == "ok" || c.Kind == "date";
                 bool cur; done[c.S.Row] = done.TryGetValue(c.S.Row, out cur) ? (cur && isDone) : isDone;
             }
-            List<int> mark = new List<int>();
-            foreach (KeyValuePair<int, bool> kv in done) if (kv.Value) mark.Add(kv.Key);
-            if (mark.Count > 0) { f.MarkBookUpdated(mark); }
+            Dictionary<int, string> marks = new Dictionary<int, string>();
+            int nY = 0, nNo = 0;
+            foreach (KeyValuePair<int, bool> kv in done) if (kv.Value) { marks[kv.Key] = "Y"; nY++; }
+            // Book 沒有這台機台:「book更新狀態」標「book無」;之後 Book 有了就把舊的「book無」清掉
+            HashSet<string> noBook = new HashSet<string>();
+            foreach (SupCmp c in cmpL) if (c.B == null && c.Gas == "-") noBook.Add(K(c.Tool));
+            foreach (SupRow r in f.Rows)
+            {
+                if (!ToolInFamily(r.Tool, famU)) continue;
+                if (noBook.Contains(K(r.Tool))) { if (r.BookState != "book無") { marks[r.Row] = "book無"; } nNo++; }
+                else if (r.BookState == "book無" && !marks.ContainsKey(r.Row)) marks[r.Row] = "";
+            }
+            if (marks.Count > 0) f.MarkStatus(marks);
+            int mark_Count = nY;
             supplyFile = SupplyFile.Load(f.Path);
             RunSupplyCompare();
-            SetStatus(true, "已更新「" + f.FileName + "」:展開 " + plan.Count + " 列 (增加 " + added + " 列)、依區域/樓層重新排序、「book更新狀態」填 Y " + mark.Count + " 列。Book 沒有動。");
+            SetStatus(true, "已更新「" + f.FileName + "」:展開 " + plan.Count + " 列 (增加 " + added + " 列)、依區域/樓層重新排序、「book更新狀態」填 Y " + mark_Count + " 列、Book 沒有的機台標「book無」。Book 沒有動。");
         }
         catch (System.IO.IOException ex) { SetStatus(false, "寫入失敗,檔案可能在 Excel 開著,請先關閉再試:" + ex.Message); }
     }
