@@ -11,7 +11,7 @@ using System.Windows.Forms;
 [assembly: AssemblyTitle("Quick book")]
 [assembly: AssemblyProduct("Quick book")]
 [assembly: AssemblyDescription("Excel 輔助工具:VMB 點位的篩選、填寫與整理")]
-[assembly: AssemblyVersion("1.97.0.0")]
+[assembly: AssemblyVersion("1.98.0.0")]
 
 // ===== 以晚期繫結 (late binding) 控制執行中的 Excel,不需要安裝任何元件 =====
 static class Xl
@@ -2443,7 +2443,7 @@ class SgForm
 class BookRow
 {
     public int Row;
-    public string Tool = "", Gas = "", Code = "", Stick = "", Chamber = "", Pressure = "", Flow = "", Supply = "", Area = "", Micap = "", Pos = "", Odd = "", Dept = "", Sched = "";
+    public string Tool = "", Gas = "", Code = "", Stick = "", Chamber = "", Pressure = "", Flow = "", Supply = "", Area = "", Micap = "", Pos = "", Odd = "", Dept = "", Sched = "", SupDate = "";
     public string Combined { get { return Stick.Length > 0 ? Code + "-" + Stick : Code; } }
 }
 
@@ -2580,7 +2580,7 @@ class BookFile
                 found = true; headerRow = rowNo; cCode = a; cTool = b; cGas = c;
                 cStick = Pick(row, hStick); cCh = Pick(row, hCh); cP = Pick(row, hP); cF = Pick(row, hF); cSup = Pick(row, hSup);
                 cAreaCol = Pick(row, hAreaH);
-                cX = new int[] { Pick(row, Hdr("CLOM", "Micap_id", "MICAP ID", "MICAP NO.", "Micap No")), Pick(row, Hdr("機台柱位", "柱位")), Pick(row, Hdr("ODD Date", "ODD")), Pick(row, Hdr("DEPT")), Pick(row, Hdr("承商排點日期")) };
+                cX = new int[] { Pick(row, Hdr("CLOM", "Micap_id", "MICAP ID", "MICAP NO.", "Micap No")), Pick(row, Hdr("機台柱位", "柱位")), Pick(row, Hdr("ODD Date", "ODD")), Pick(row, Hdr("DEPT")), Pick(row, Hdr("承商排點日期")), Pick(row, Hdr("Supply Date")) };
             }
             return;
         }
@@ -2604,6 +2604,7 @@ class BookFile
             if (cX[2] > 0 && row.TryGetValue(cX[2], out v)) br.Odd = v;
             if (cX[3] > 0 && row.TryGetValue(cX[3], out v)) br.Dept = v;
             if (cX[4] > 0 && row.TryGetValue(cX[4], out v)) br.Sched = v;
+            if (cX[5] > 0 && row.TryGetValue(cX[5], out v)) br.SupDate = v;
         }
         bf.Rows.Add(br);
     }
@@ -3129,6 +3130,253 @@ class UsageFile
     }
 }
 
+// ===== 已供氣機台.xlsx (GD大表:機台碼 / GAS Name / 送氣狀態 / 送氣時間 / book更新狀態) =====
+class SupRow
+{
+    public int Row;
+    public string Tool = "", Gas = "", Status = "", DateText = "";
+    public DateTime? Date;
+    public bool IsAll, IsOther;                 // IsAll = GAS Name 空白 (整台);IsOther = 「其他氣體」(該機台沒另外列出的氣體)
+    public List<string> Excl = new List<string>();   // 「其他氣體(除 X)」的 X
+}
+
+class SupExpand { public SupRow Row; public List<string> Gases = new List<string>(); }
+
+class SupplyFile
+{
+    public const string SheetName = "GD大表";
+    public string Path = "", FileName = "";
+    public List<SupRow> Rows = new List<SupRow>();
+    Dictionary<string, byte[]> z;
+    List<string> ss = new List<string>();
+    string sheetPath = "";
+    System.Xml.XmlDocument doc;
+
+    public static bool LooksLike(string path)
+    {
+        Dictionary<string, byte[]> zz = SgForm.ReadZip(path);
+        if (!zz.ContainsKey("xl/workbook.xml")) return false;
+        foreach (System.Xml.XmlNode n in SgForm.Xml(zz["xl/workbook.xml"]).GetElementsByTagName("sheet"))
+            if (((System.Xml.XmlElement)n).GetAttribute("name").Replace(" ", "") == SheetName) return true;
+        return false;
+    }
+
+    static int ColOfRef(string r) { int i = 0; while (i < r.Length && char.IsLetter(r[i])) i++; return SgForm.ColNum(r.Substring(0, i)); }
+    static string ColLetters(int n) { string s = ""; while (n > 0) { int m = (n - 1) % 26; s = (char)('A' + m) + s; n = (n - 1) / 26; } return s; }
+
+    string CellText(System.Xml.XmlElement c)
+    {
+        string t = c.GetAttribute("t");
+        if (t == "inlineStr")
+        {
+            StringBuilder sb = new StringBuilder();
+            foreach (System.Xml.XmlNode i1 in c.ChildNodes) if (i1.LocalName == "is") foreach (System.Xml.XmlNode x in i1.ChildNodes)
+                    { if (x.LocalName == "t") sb.Append(x.InnerText); else if (x.LocalName == "r") foreach (System.Xml.XmlNode y in x.ChildNodes) if (y.LocalName == "t") sb.Append(y.InnerText); }
+            return sb.ToString();
+        }
+        string v = "";
+        foreach (System.Xml.XmlNode x in c.ChildNodes) if (x.LocalName == "v") v = x.InnerText;
+        if (t == "s") { int i; return int.TryParse(v, out i) && i >= 0 && i < ss.Count ? ss[i] : ""; }
+        return v;
+    }
+
+    public static SupplyFile Load(string path)
+    {
+        SupplyFile f = new SupplyFile();
+        f.Path = path; f.FileName = System.IO.Path.GetFileName(path);
+        f.z = SgForm.ReadZip(path);
+        if (!f.z.ContainsKey("xl/workbook.xml")) throw new Exception("不是有效的 xlsx 檔。");
+        if (f.z.ContainsKey("xl/sharedStrings.xml"))
+            foreach (System.Xml.XmlNode si in SgForm.Xml(f.z["xl/sharedStrings.xml"]).GetElementsByTagName("si"))
+            {
+                StringBuilder sb = new StringBuilder();
+                foreach (System.Xml.XmlNode t in si.ChildNodes)
+                {
+                    if (t.LocalName == "t") sb.Append(t.InnerText);
+                    else if (t.LocalName == "r") foreach (System.Xml.XmlNode tt in t.ChildNodes) if (tt.LocalName == "t") sb.Append(tt.InnerText);
+                }
+                f.ss.Add(sb.ToString());
+            }
+        f.sheetPath = SgForm.SheetPathOf(f.z, SheetName);
+        if (!f.z.ContainsKey(f.sheetPath)) throw new Exception("找不到分頁「" + SheetName + "」。");
+        f.doc = SgForm.Xml(f.z[f.sheetPath]);
+        foreach (System.Xml.XmlNode n in f.doc.GetElementsByTagName("row"))
+        {
+            System.Xml.XmlElement re = (System.Xml.XmlElement)n;
+            int rn; int.TryParse(re.GetAttribute("r"), out rn);
+            if (rn < 2) continue;
+            SupRow r = new SupRow(); r.Row = rn;
+            string dRaw = "";
+            foreach (System.Xml.XmlNode cn in re.ChildNodes)
+            {
+                System.Xml.XmlElement ce = cn as System.Xml.XmlElement;
+                if (ce == null || ce.LocalName != "c") continue;
+                int col = ColOfRef(ce.GetAttribute("r")); string tx = f.CellText(ce).Trim();
+                if (col == 1) r.Tool = Regex.Replace(tx, @"\s", "");
+                else if (col == 2) r.Gas = tx;
+                else if (col == 3) r.Status = tx;
+                else if (col == 4) dRaw = tx;
+            }
+            if (r.Tool.Length == 0) continue;
+            r.DateText = dRaw; r.Date = ParseDate(dRaw);
+            if (r.Gas.Length == 0) r.IsAll = true;
+            else if (r.Gas.StartsWith("其他氣體"))
+            {
+                r.IsOther = true;
+                Match m = Regex.Match(r.Gas, @"除(.*?)[\)）]?$");
+                if (m.Success)
+                    foreach (string x in Regex.Split(m.Groups[1].Value.Trim('(', '（', ')', '）', ' '), @"[、,,\s]+"))
+                        if (x.Trim().Length > 0) r.Excl.Add(x.Trim());
+            }
+            f.Rows.Add(r);
+        }
+        return f;
+    }
+
+    static DateTime? ParseDate(string v)
+    {
+        double d; v = (v ?? "").Trim();
+        if (v.Length == 0) return null;
+        if (double.TryParse(v, NumberStyles.Float, CultureInfo.InvariantCulture, out d) && d > 20000 && d < 80000) return new DateTime(1899, 12, 30).AddDays(d);
+        Match m = Regex.Match(v, @"(\d{4})\s*[/\-.]\s*(\d{1,2})\s*[/\-.]\s*(\d{1,2})");
+        if (m.Success) { try { return new DateTime(int.Parse(m.Groups[1].Value), int.Parse(m.Groups[2].Value), int.Parse(m.Groups[3].Value)); } catch (Exception) { } }
+        return null;
+    }
+
+    static string TK(string s) { return Regex.Replace(s ?? "", "[^A-Za-z0-9]", "").ToUpperInvariant(); }
+
+    // 這台機台的某個氣體,在檔案裡對應哪一列 (先找明確列的氣體,再找「其他氣體」,最後找整台)
+    public SupRow Resolve(string tool, string gas)
+    {
+        string k = TK(tool);
+        foreach (SupRow r in Rows) if (TK(r.Tool) == k && !r.IsAll && !r.IsOther && MainForm.GasBaseEqPublic(r.Gas, gas)) return r;
+        foreach (SupRow r in Rows)
+        {
+            if (TK(r.Tool) != k || !r.IsOther) continue;
+            bool ex = false;
+            foreach (string x in r.Excl) if (MainForm.GasBaseEqPublic(x, gas)) ex = true;
+            if (!ex) return r;
+        }
+        foreach (SupRow r in Rows) if (TK(r.Tool) == k && r.IsAll) return r;
+        return null;
+    }
+
+    public bool HasTool(string tool) { string k = TK(tool); foreach (SupRow r in Rows) if (TK(r.Tool) == k) return true; return false; }
+
+    public List<string> Tools()
+    {
+        List<string> l = new List<string>(); HashSet<string> seen = new HashSet<string>();
+        foreach (SupRow r in Rows) if (seen.Add(TK(r.Tool))) l.Add(r.Tool);
+        return l;
+    }
+
+    // 依 Book 的氣體名稱,把「整台 (GAS Name 空白)」與「其他氣體」展開成明確的氣體列
+    public List<SupExpand> PlanExpand(Dictionary<string, List<string>> bookGas)
+    {
+        List<SupExpand> plan = new List<SupExpand>();
+        HashSet<string> done = new HashSet<string>();
+        foreach (SupRow r in Rows)
+        {
+            if (!r.IsAll && !r.IsOther) continue;
+            string k = TK(r.Tool);
+            List<string> bg;
+            if (!bookGas.TryGetValue(k, out bg)) continue;
+            if (!done.Add(k)) continue;           // 同一台有多個這種列時,只展開第一列
+            SupExpand e = new SupExpand(); e.Row = r;
+            foreach (string g in bg)
+            {
+                bool listed = false;
+                foreach (SupRow o in Rows) if (TK(o.Tool) == k && !o.IsAll && !o.IsOther && MainForm.GasBaseEqPublic(o.Gas, g)) listed = true;
+                if (r.IsOther) foreach (string x in r.Excl) if (MainForm.GasBaseEqPublic(x, g)) listed = true;
+                if (!listed && !e.Gases.Contains(g)) e.Gases.Add(g);
+            }
+            if (e.Gases.Count > 0) plan.Add(e);
+        }
+        return plan;
+    }
+
+    System.Xml.XmlElement GetCell(System.Xml.XmlElement row, int col)
+    {
+        System.Xml.XmlNode before = null;
+        foreach (System.Xml.XmlNode n in row.ChildNodes)
+        {
+            System.Xml.XmlElement ce = n as System.Xml.XmlElement;
+            if (ce == null || ce.LocalName != "c") continue;
+            int cc = ColOfRef(ce.GetAttribute("r"));
+            if (cc == col) return ce;
+            if (cc > col && before == null) before = n;
+        }
+        System.Xml.XmlElement c = doc.CreateElement("c", doc.DocumentElement.NamespaceURI);
+        c.SetAttribute("r", ColLetters(col) + row.GetAttribute("r"));
+        if (before != null) row.InsertBefore(c, before); else row.AppendChild(c);
+        return c;
+    }
+
+    void SetInline(System.Xml.XmlElement c, string text)
+    {
+        while (c.HasChildNodes) c.RemoveChild(c.FirstChild);
+        if (c.HasAttribute("t")) c.RemoveAttribute("t");
+        string ns = doc.DocumentElement.NamespaceURI;
+        c.SetAttribute("t", "inlineStr");
+        System.Xml.XmlElement is1 = doc.CreateElement("is", ns), t = doc.CreateElement("t", ns);
+        t.SetAttribute("space", "http://www.w3.org/XML/1998/namespace", "preserve");
+        t.InnerText = text; is1.AppendChild(t); c.AppendChild(is1);
+    }
+
+    // 寫回原檔 (覆蓋):展開的列依序插入,後面的列號順延
+    public void SaveExpand(List<SupExpand> plan)
+    {
+        Dictionary<int, SupExpand> map = new Dictionary<int, SupExpand>();
+        foreach (SupExpand e in plan) map[e.Row.Row] = e;
+        System.Xml.XmlNode sd = null;
+        foreach (System.Xml.XmlNode n in doc.GetElementsByTagName("sheetData")) sd = n;
+        List<System.Xml.XmlElement> rows = new List<System.Xml.XmlElement>();
+        foreach (System.Xml.XmlNode n in sd.ChildNodes) { System.Xml.XmlElement e = n as System.Xml.XmlElement; if (e != null && e.LocalName == "row") rows.Add(e); }
+        List<System.Xml.XmlElement> outRows = new List<System.Xml.XmlElement>();
+        int shift = 0, lastRow = 0;
+        foreach (System.Xml.XmlElement re in rows)
+        {
+            int rn; int.TryParse(re.GetAttribute("r"), out rn);
+            SupExpand ex;
+            if (map.TryGetValue(rn, out ex))
+            {
+                for (int k = 0; k < ex.Gases.Count; k++)
+                {
+                    System.Xml.XmlElement nr = (System.Xml.XmlElement)re.CloneNode(true);
+                    SetInline(GetCell(nr, 2), ex.Gases[k]);
+                    Renumber(nr, rn + shift + k);
+                    outRows.Add(nr); lastRow = rn + shift + k;
+                }
+                shift += ex.Gases.Count - 1;
+            }
+            else { Renumber(re, rn + shift); outRows.Add(re); lastRow = rn + shift; }
+        }
+        sd.RemoveAll();
+        foreach (System.Xml.XmlElement re in outRows) sd.AppendChild(re);
+        foreach (System.Xml.XmlNode n in doc.GetElementsByTagName("dimension")) ((System.Xml.XmlElement)n).SetAttribute("ref", "A1:E" + lastRow);
+        foreach (System.Xml.XmlNode n in doc.GetElementsByTagName("autoFilter")) ((System.Xml.XmlElement)n).SetAttribute("ref", "A1:E" + lastRow);
+        Dictionary<string, byte[]> parts = new Dictionary<string, byte[]>(StringComparer.OrdinalIgnoreCase);
+        using (System.IO.MemoryStream ms = new System.IO.MemoryStream())
+        {
+            System.Xml.XmlWriterSettings st = new System.Xml.XmlWriterSettings(); st.Encoding = new UTF8Encoding(false);
+            using (System.Xml.XmlWriter w = System.Xml.XmlWriter.Create(ms, st)) doc.Save(w);
+            parts[sheetPath] = ms.ToArray();
+        }
+        SgForm.PatchParts(Path, parts);
+    }
+
+    static void Renumber(System.Xml.XmlElement row, int n)
+    {
+        row.SetAttribute("r", n.ToString());
+        foreach (System.Xml.XmlNode c in row.ChildNodes)
+        {
+            System.Xml.XmlElement ce = c as System.Xml.XmlElement;
+            if (ce == null || ce.LocalName != "c") continue;
+            ce.SetAttribute("r", ColLetters(ColOfRef(ce.GetAttribute("r"))) + n);
+        }
+    }
+}
+
 class CmpRow
 {
     public string Status = "", Detail = "";
@@ -3148,7 +3396,7 @@ class MainForm : Form
     Label lblPipe;
     const string NoChange = "(不變更)";
     const string DefaultSupply = "預排";   // 自動填寫分頁 Supply Status 的預設值
-    const string AppVersion = "B 1.97";     // 版本顯示 (視窗右上角),改版時修改這裡
+    const string AppVersion = "B 1.98";     // 版本顯示 (視窗右上角),改版時修改這裡
     TextBox tbToolQ, tbSupDate, tbSupTools;
     PdfDrawing pdf;                 // 匯入的單線圖
     List<string> pdfGases;          // 單線圖上的氣體 (GAS Name 只能選這些;null = 不限制)
@@ -3228,7 +3476,7 @@ class MainForm : Form
         TabPage tpF = new TabPage("篩選");
         TabPage tpA = new TabPage("自動填寫");
         TabPage tpP = new TabPage("機台點位資訊");
-        TabPage tpU = new TabPage("更新點位");
+        TabPage tpU = new TabPage("更新資訊");
         TabPage tpD = new TabPage("單線圖");
         TabPage tpC = new TabPage("表單填入");
         tabs.TabPages.Add(tpD);
@@ -3521,12 +3769,14 @@ class MainForm : Form
         }
 
         // Supply Status 下拉選單 (可選現有狀態,也可直接輸入)
-        p.Controls.Add(L("Supply Status (固定寫入)", 12, 304));
+        p.Controls.Add(L("Supply Status", 12, 304));
         cbSupply = new RoundCombo { Location = new Point(12, 324), Size = new Size(112, 28), DropDownStyle = ComboBoxStyle.DropDown };
         cbSupply.Items.Add(DefaultSupply);
         cbSupply.Text = DefaultSupply;
-        cbSupply.Enabled = false;      // 像「排點廠商」一樣固定寫入「預排」
+        cbSupply.Visible = false;      // 固定寫入「預排」,畫面上改用和「排點廠商」一樣的唯讀欄位顯示
         p.Controls.Add(cbSupply);
+        TextBox tbSup = new TextBox { Location = new Point(12, 324), Size = new Size(112, 28), Text = DefaultSupply, ReadOnly = true, BackColor = Ui.Inset };
+        p.Controls.Add(tbSup);
 
         chkPipe = new RoundCheck { Text = "自動填入管線長度 (差值 + 12~16,取 4 的倍數)", Checked = true, Location = new Point(12, 358), AutoSize = true };
         chkPipe.CheckedChanged += delegate { UpdatePipePreview(); };
@@ -3629,64 +3879,260 @@ class MainForm : Form
         "Tool Max Flow (LPM)", "EQ(K)", "承商排點日期", "排點廠商", "Supply Status", SheetData.PipeHeader, "ODD Date" };
     const int MvMach = 3, MvSupply = 9, MvPipe = 10;
 
+    DropCard bookCard3, supplyCard;
+    SupplyFile supplyFile;
+    ListView lvSup;
+
     void BuildUpdateTab(TabPage p)
     {
-        p.Controls.Add(L("來源:原本的點位 (VMB Code-VMBStick,可打字篩選)", 12, 8));
-        ComboBox c1 = new RoundCombo { Location = new Point(12, 32), Size = new Size(378, 28) };
+        tbSupTools = new TextBox(); tbSupDate = new TextBox();      // 舊的「預排 → 供氣中」輸入欄不再顯示 (改由下方粉色按鈕依已供氣機台檔處理)
+        Font title = new Font("Microsoft JhengHei UI", 10f, FontStyle.Bold);
+        Font small = new Font("Microsoft JhengHei UI", 8.5f);
+        p.Controls.Add(new Label { Text = "更新點位", Location = new Point(12, 6), Size = new Size(300, 22), ForeColor = Ui.Teal, Font = title });
+
+        p.Controls.Add(new Label { Text = "來源", Location = new Point(12, 32), Size = new Size(40, 20), ForeColor = Color.DimGray, Font = small });
+        lblSrcInfo = new Label { Location = new Point(54, 32), Size = new Size(336, 20), ForeColor = Color.DimGray, Font = small };
+        p.Controls.Add(lblSrcInfo);
+        ComboBox c1 = new RoundCombo { Location = new Point(12, 54), Size = new Size(424, 28) };
         p.Controls.Add(c1);
         scSrc = new SearchCombo(c1);
-        lblSrcInfo = new Label { Location = new Point(12, 64), Size = new Size(378, 22), ForeColor = Color.DimGray, Font = new Font("Microsoft JhengHei UI", 9f) };
-        p.Controls.Add(lblSrcInfo);
 
-        p.Controls.Add(L("目標:要移到的新點位 (可打字篩選)", 12, 100));
-        ComboBox c2 = new RoundCombo { Location = new Point(12, 124), Size = new Size(378, 28) };
+        p.Controls.Add(new Label { Text = "目標", Location = new Point(12, 92), Size = new Size(40, 20), ForeColor = Color.DimGray, Font = small });
+        lblTgtInfo = new Label { Location = new Point(54, 92), Size = new Size(230, 20), ForeColor = Color.DimGray, Font = small };
+        p.Controls.Add(lblTgtInfo);
+        chkRecalc = new RoundCheck { Text = "管長重算", Checked = true, Location = new Point(330, 90), AutoSize = true };
+        p.Controls.Add(chkRecalc);
+        ComboBox c2 = new RoundCombo { Location = new Point(12, 114), Size = new Size(424, 28) };
         p.Controls.Add(c2);
         scTgt = new SearchCombo(c2);
-        lblTgtInfo = new Label { Location = new Point(12, 156), Size = new Size(378, 22), ForeColor = Color.DimGray, Font = new Font("Microsoft JhengHei UI", 9f) };
-        p.Controls.Add(lblTgtInfo);
 
         c1.TextChanged += delegate { UpdateInfos(); };
         c1.SelectedIndexChanged += delegate { UpdateInfos(); };
         c2.TextChanged += delegate { UpdateInfos(); };
         c2.SelectedIndexChanged += delegate { UpdateInfos(); };
 
-        chkRecalc = new RoundCheck { Text = "管線長度依新點位重新計算 (差值 + 12~16,取 4 的倍數)", Checked = true, Location = new Point(12, 190), AutoSize = true };
-        p.Controls.Add(chkRecalc);
-
-        p.Controls.Add(new Label
-        {
-            Text = "會移動的欄位:DEPT、Source /Tool Code、Tool Chamber、機台柱位、Tool Pressure、Tool Max Flow、EQ(K)、承商排點日期、排點廠商、Supply Status、管線長度、ODD Date。",
-            Location = new Point(12, 268), Size = new Size(378, 64), ForeColor = Color.DimGray, Font = new Font("Microsoft JhengHei UI", 9f)
-        });
-
-        Button go = new RoundButton { Text = "執行移動", Location = new Point(12, 222), Size = new Size(184, 38) };
-        Button reload = new RoundButton { Text = "重新讀取清單", Location = new Point(206, 222), Size = new Size(184, 38) };
+        Button go = new RoundButton { Text = "執行移動", Location = new Point(12, 150), Size = new Size(206, 34) };
+        Button reload = new RoundButton { Text = "重新讀取清單", Location = new Point(230, 150), Size = new Size(206, 34) };
         go.Click += delegate { Run(RunMove); };
         reload.Click += delegate { Run(LoadUpdateRows); };
         p.Controls.Add(go); p.Controls.Add(reload);
 
-        p.Controls.Add(new Label
-        {
-            Text = "來源的資料會移到目標,來源則被清空,Supply Status 改回「空」。執行前會先請你確認。",
-            Location = new Point(12, 340), Size = new Size(378, 40), ForeColor = Color.DimGray
-        });
+        Panel line = new Panel { Location = new Point(12, 194), Size = new Size(424, 1), BackColor = Ui.Line };
+        p.Controls.Add(line);
+        p.Controls.Add(new Label { Text = "更新供氣機台", Location = new Point(12, 202), Size = new Size(300, 22), ForeColor = Ui.Teal, Font = title });
 
-        // 預排 → 供氣中
-        p.Controls.Add(L("預排 → 供氣中:機台 (可多台,逗號或空白分隔)", 12, 388));
-        tbSupTools = new TextBox { Location = new Point(12, 410), Size = new Size(378, 28) };
-        p.Controls.Add(tbSupTools);
-        Button sw = new RoundButton { Text = "預排 → 供氣中", Location = new Point(12, 446), Size = new Size(138, 34) };
-        sw.Click += delegate { Run(PtsToSupplying); };
-        p.Controls.Add(sw);
-        p.Controls.Add(new Label { Text = "Supply Date", Location = new Point(160, 454), AutoSize = true });
-        tbSupDate = new TextBox { Location = new Point(270, 450), Size = new Size(110, 26) };
-        tbSupDate.Leave += delegate { string nd = NormalizeDate(tbSupDate.Text.Trim()); if (nd != null) tbSupDate.Text = nd; };
-        p.Controls.Add(tbSupDate);
-        p.Controls.Add(new Label
+        bookCard3 = new DropCard { Location = new Point(12, 228), Size = new Size(206, 62), Title = "拖入 Book xlsx", Hint = "TAKE OFF BOOK", Badge = "BOOK", DoneHint = "已讀取,可再拖入更換" };
+        bookCard3.Click += delegate { Run(delegate { ImportBook(null); }); };
+        p.Controls.Add(bookCard3);
+        supplyCard = new DropCard { Location = new Point(230, 228), Size = new Size(206, 62), Title = "拖入已供氣機台 xlsx", Hint = "GD大表", Badge = "XLS", DoneHint = "已讀取,可再拖入更換" };
+        supplyCard.Click += delegate { Run(delegate { ImportSupply(null); }); };
+        p.Controls.Add(supplyCard);
+
+        lvSup = new ListView { Location = new Point(12, 298), Size = new Size(424, 134), View = View.Details, FullRowSelect = true, HideSelection = false, Font = small };
+        lvSup.Columns.Add("機台", 84); lvSup.Columns.Add("氣體", 82); lvSup.Columns.Add("已供氣", 74); lvSup.Columns.Add("Book 狀態", 70); lvSup.Columns.Add("動作", 96);
+        p.Controls.Add(lvSup);
+
+        Button upd = new RoundButton { Text = "更新已供氣機台", Location = new Point(12, 440), Size = new Size(206, 34) };
+        upd.Click += delegate { Run(UpdateSupplyFile); };
+        Button rel = new RoundButton { Text = "重新載入已供氣.xlsx", Location = new Point(230, 440), Size = new Size(206, 34) };
+        rel.Click += delegate { Run(ReloadSupply); };
+        Button pink = new RoundButton { Text = "預排 → 供氣中", Location = new Point(12, 482), Size = new Size(206, 34), Primary = true };
+        pink.Click += delegate { Run(SupplyToBook); };
+        p.Controls.Add(upd); p.Controls.Add(rel); p.Controls.Add(pink);
+    }
+
+    // ---- 已供氣機台:讀檔 / 比對 / 更新 ----
+    class BookEnt { public string Tool = "", Gas = "", Supply = "", SupDate = ""; public int Row; }
+    class SupCmp { public BookEnt B; public string Tool = "", Gas = "", FileTxt = "", Action = "", Kind = ""; public DateTime? Date; }
+
+    void ImportSupply(string path)
+    {
+        if (path == null)
         {
-            Text = "只改這些機台中 Supply Status 為「預排」的列。Supply Date 填 261011 會變成 2026/10/11;留空則不填。",
-            Location = new Point(12, 486), Size = new Size(378, 34), ForeColor = Color.DimGray, Font = new Font("Microsoft JhengHei UI", 8.5f)
-        });
+            using (OpenFileDialog dlg = new OpenFileDialog { Filter = "已供氣機台 (*.xlsx;*.xlsm)|*.xlsx;*.xlsm", Title = "選擇已供氣機台 xlsx" })
+            {
+                if (dlg.ShowDialog(this) != DialogResult.OK) return;
+                path = dlg.FileName;
+            }
+        }
+        SupplyFile f;
+        try { f = SupplyFile.Load(path); }
+        catch (Exception ex) { SetStatus(false, "讀取已供氣機台失敗:" + ex.Message); return; }
+        supplyFile = f;
+        supplyCard.FileName = f.FileName; supplyCard.Invalidate();
+        tabs.SelectedIndex = 4;
+        RunSupplyCompare();
+    }
+
+    void ReloadSupply()
+    {
+        if (supplyFile == null) { SetStatus(false, "請先拖入已供氣機台 xlsx。"); return; }
+        SupplyFile f;
+        try { f = SupplyFile.Load(supplyFile.Path); }
+        catch (Exception ex) { SetStatus(false, "重新載入失敗:" + ex.Message); return; }
+        supplyFile = f;
+        RunSupplyCompare();
+    }
+
+    // Book 的 (機台, 氣體, 狀態, 供氣日期):優先讀 Excel 目前開著的 Book;沒有 Excel 就用拖入的 Book 檔 (只能比對、不能寫入)
+    List<BookEnt> BookEntries(out SheetData sdOut)
+    {
+        sdOut = null;
+        List<BookEnt> l = new List<BookEnt>();
+        try
+        {
+            SheetData sd = SheetData.Load(null);
+            int cT, cG, cS;
+            if (sd.Find("Source /Tool Code", out cT) && sd.Find("GAS Name", out cG) && sd.Find("Supply Status", out cS))
+            {
+                int cD; if (!sd.Find("Supply Date", out cD)) cD = 0;
+                for (int r = sd.HR + 1; r <= sd.LastRow; r++)
+                {
+                    string t = Sq(sd.Cell(r, cT)); if (t.Length == 0) continue;
+                    BookEnt e = new BookEnt(); e.Tool = t; e.Gas = Sq(sd.Cell(r, cG)); e.Supply = Sq(sd.Cell(r, cS)); e.Row = r;
+                    e.SupDate = cD > 0 ? XlDate(sd.Cell(r, cD)) : "";
+                    l.Add(e);
+                }
+                sdOut = sd;
+                return l;
+            }
+        }
+        catch (Exception) { }
+        if (bookFile == null) throw new Exception("請先開啟 Excel 的 Book,或在上方拖入 Book xlsx。");
+        foreach (BookRow br in bookFile.Rows)
+        {
+            if (br.Tool.Trim().Length == 0) continue;
+            BookEnt e = new BookEnt(); e.Tool = Sq(br.Tool); e.Gas = Sq(br.Gas); e.Supply = Sq(br.Supply); e.Row = br.Row; e.SupDate = XlDate(br.SupDate);
+            l.Add(e);
+        }
+        return l;
+    }
+
+    List<SupCmp> BuildSupplyCompare(List<BookEnt> book)
+    {
+        List<SupCmp> res = new List<SupCmp>();
+        Dictionary<string, List<BookEnt>> byTool = new Dictionary<string, List<BookEnt>>();
+        foreach (BookEnt e in book) { string k = K(e.Tool); if (!byTool.ContainsKey(k)) byTool[k] = new List<BookEnt>(); byTool[k].Add(e); }
+        foreach (string tool in supplyFile.Tools())
+        {
+            List<BookEnt> es;
+            if (!byTool.TryGetValue(K(tool), out es))
+            { SupCmp c0 = new SupCmp(); c0.Tool = tool; c0.Gas = "-"; c0.Action = "Book 沒有這台"; c0.Kind = "skip"; res.Add(c0); continue; }
+            foreach (BookEnt e in es)
+            {
+                SupCmp c = new SupCmp(); c.B = e; c.Tool = tool; c.Gas = e.Gas;
+                SupRow r = supplyFile.Resolve(tool, e.Gas);
+                if (r == null) { c.FileTxt = "-"; c.Action = "檔案沒列這個氣體"; c.Kind = "skip"; }
+                else if (!r.Status.Equals("Y", StringComparison.OrdinalIgnoreCase)) { c.FileTxt = "N"; c.Action = "尚未供氣 (N)"; c.Kind = "skip"; }
+                else
+                {
+                    c.Date = r.Date;
+                    c.FileTxt = r.Date.HasValue ? r.Date.Value.ToString("yyyy/MM/dd") : "Y";
+                    if (Eq(e.Supply, "預排")) { c.Action = "→ 供氣中" + (r.Date.HasValue ? " " + r.Date.Value.ToString("MM/dd") : ""); c.Kind = "set"; }
+                    else if (Eq(e.Supply, "供氣中"))
+                    {
+                        if (e.SupDate.Length == 0 && r.Date.HasValue) { c.Action = "補供氣日期"; c.Kind = "date"; }
+                        else { c.Action = "已是供氣中"; c.Kind = "ok"; }
+                    }
+                    else { c.Action = "Book 狀態「" + (e.Supply.Length > 0 ? e.Supply : "空") + "」不改"; c.Kind = "skip"; }
+                }
+                res.Add(c);
+            }
+        }
+        return res;
+    }
+
+    void RunSupplyCompare()
+    {
+        lvSup.Items.Clear();
+        if (supplyFile == null) { SetStatus(false, "請先拖入已供氣機台 xlsx。"); return; }
+        SheetData sd; List<BookEnt> book;
+        try { book = BookEntries(out sd); }
+        catch (Exception ex) { SetStatus(true, "已讀取已供氣機台 " + supplyFile.Tools().Count + " 台。" + ex.Message + " 才能比對。"); return; }
+        List<SupCmp> cmpL = BuildSupplyCompare(book);
+        int set = 0, dat = 0, ok = 0, noBook = 0, skip = 0;
+        lvSup.BeginUpdate();
+        foreach (SupCmp c in cmpL)
+        {
+            ListViewItem it = new ListViewItem(c.Tool);
+            it.SubItems.Add(c.Gas); it.SubItems.Add(c.FileTxt); it.SubItems.Add(c.B == null ? "" : (c.B.Supply.Length > 0 ? c.B.Supply : "空")); it.SubItems.Add(c.Action);
+            if (c.Kind == "set" || c.Kind == "date") it.ForeColor = Color.FromArgb(33, 115, 70);
+            else if (c.Kind == "ok") it.ForeColor = Color.Gray;
+            else it.ForeColor = Color.FromArgb(190, 110, 20);
+            if (c.Kind == "set") set++; else if (c.Kind == "date") dat++; else if (c.Kind == "ok") ok++; else if (c.B == null) noBook++; else skip++;
+            lvSup.Items.Add(it);
+        }
+        lvSup.EndUpdate();
+        SetStatus(true, "已供氣機台 " + supplyFile.Tools().Count + " 台;Book 來源:" + (sd != null ? "Excel" + (sd.BookName.Length > 0 ? " (" + sd.BookName + ")" : "") : "拖入的檔案 (唯讀)")
+            + "。可改成供氣中 " + set + " 列、補日期 " + dat + " 列、已是供氣中 " + ok + " 列、不改 " + skip + " 列、Book 沒有的機台 " + noBook + " 台。");
+    }
+
+    // 橘:依 Book 的 GAS Name,把已供氣機台檔裡「整台 (氣體空白)」與「其他氣體」展開成明確的氣體列 (覆蓋原檔)
+    void UpdateSupplyFile()
+    {
+        if (supplyFile == null) { SetStatus(false, "請先拖入已供氣機台 xlsx。"); return; }
+        SheetData sd; List<BookEnt> book = BookEntries(out sd);
+        Dictionary<string, List<string>> bg = new Dictionary<string, List<string>>();
+        foreach (BookEnt e in book)
+        {
+            if (e.Gas.Length == 0) continue;
+            string k = K(e.Tool); List<string> l;
+            if (!bg.TryGetValue(k, out l)) { l = new List<string>(); bg[k] = l; }
+            if (!l.Contains(e.Gas)) l.Add(e.Gas);
+        }
+        SupplyFile f = SupplyFile.Load(supplyFile.Path);      // 重新讀,避免用到舊內容
+        List<SupExpand> plan = f.PlanExpand(bg);
+        if (plan.Count == 0) { SetStatus(true, "沒有需要更新的列:已供氣機台檔裡「整台」或「其他氣體」的機台,在 Book 都找不到,或氣體都已明確列出。"); return; }
+        int added = 0; foreach (SupExpand e in plan) added += e.Gases.Count - 1;
+        StringBuilder sb = new StringBuilder();
+        sb.AppendLine("依 Book 的 GAS Name,展開 " + plan.Count + " 列 (共增加 " + added + " 列):");
+        sb.AppendLine();
+        int shown = 0;
+        foreach (SupExpand e in plan)
+        {
+            if (shown++ >= 14) { sb.AppendLine("…還有 " + (plan.Count - 14) + " 筆"); break; }
+            sb.AppendLine(e.Row.Tool + "「" + (e.Row.Gas.Length > 0 ? e.Row.Gas : "(空白=整台)") + "」→ " + string.Join("、", e.Gases.ToArray()));
+        }
+        sb.AppendLine();
+        sb.AppendLine("每個新列沿用原列的送氣狀態、送氣時間。\n會直接覆蓋「" + f.FileName + "」(不留備份),確定?");
+        if (MessageBox.Show(this, sb.ToString().Replace("\\n", "\n"), "更新已供氣機台", MessageBoxButtons.OKCancel, MessageBoxIcon.Question) != DialogResult.OK) { SetStatus(true, "已取消。"); return; }
+        try { f.SaveExpand(plan); }
+        catch (System.IO.IOException ex) { SetStatus(false, "寫入失敗,檔案可能在 Excel 開著,請先關閉再試:" + ex.Message); return; }
+        supplyFile = SupplyFile.Load(f.Path);
+        RunSupplyCompare();
+        SetStatus(true, "已更新「" + f.FileName + "」:展開 " + plan.Count + " 列,增加 " + added + " 列。");
+    }
+
+    // 粉:依已供氣機台,把 Book 的 Supply Status 預排 → 供氣中,並填入供氣日期
+    void SupplyToBook()
+    {
+        if (supplyFile == null) { SetStatus(false, "請先拖入已供氣機台 xlsx。"); return; }
+        SheetData sd; List<BookEnt> book = BookEntries(out sd);
+        if (sd == null) { SetStatus(false, "要寫入 Book,請先用 Excel 開啟 Book (目前只讀到拖入的檔案)。"); return; }
+        List<SupCmp> cmpL = BuildSupplyCompare(book);
+        List<SupCmp> todo = new List<SupCmp>();
+        int set = 0, dat = 0;
+        foreach (SupCmp c in cmpL) if (c.Kind == "set" || c.Kind == "date") { todo.Add(c); if (c.Kind == "set") set++; else dat++; }
+        if (todo.Count == 0) { SetStatus(true, "沒有需要改的列 (Book 裡沒有「預排」且已供氣的氣體)。"); return; }
+        int cSup = sd.Need("Supply Status"), cDate = 0;
+        bool hasDate = sd.Find("Supply Date", out cDate);
+        StringBuilder sb = new StringBuilder();
+        if (bookFile != null && sd.BookName.Length > 0 && !string.Equals(sd.BookName, bookFile.FileName, StringComparison.OrdinalIgnoreCase))
+            sb.AppendLine("注意:Excel 目前的活頁簿是「" + sd.BookName + "」,和拖入的 Book「" + bookFile.FileName + "」不同,會改 Excel 目前這份。\n");
+        sb.AppendLine("將在 Excel「" + sd.BookName + "」改 " + set + " 列的 Supply Status:預排 → 供氣中" + (dat > 0 ? ",另補 " + dat + " 列的供氣日期" : "") + (hasDate ? "(填入已供氣機台的送氣時間)。" : "(Book 找不到 Supply Date 欄,不填日期)。"));
+        sb.AppendLine();
+        int shown = 0;
+        foreach (SupCmp c in todo) { if (shown++ >= 10) { sb.AppendLine("…還有 " + (todo.Count - 10) + " 列"); break; } sb.AppendLine(c.Tool + " " + c.Gas + "  " + c.Action); }
+        sb.AppendLine(); sb.AppendLine("此動作無法復原,建議先備份。是否繼續?");
+        if (MessageBox.Show(this, sb.ToString(), "預排 → 供氣中", MessageBoxButtons.YesNo, MessageBoxIcon.Warning) != DialogResult.Yes) { SetStatus(false, "已取消。"); return; }
+        object cells = Xl.Get(sd.Ws, "Cells");
+        foreach (SupCmp c in todo)
+        {
+            if (c.Kind == "set") WriteText(cells, c.B.Row, cSup, "供氣中");
+            if (hasDate && c.Date.HasValue) WriteText(cells, c.B.Row, cDate, c.Date.Value.ToString("yyyy/MM/dd"));
+        }
+        RunSupplyCompare();
+        SetStatus(true, "已改 Excel Book:" + set + " 列 Supply Status 預排 → 供氣中" + (hasDate ? ",供氣日期已填入" : "") + (dat > 0 ? ",補日期 " + dat + " 列" : "") + "。");
     }
 
     static string Info(RowItem r)
@@ -4678,6 +5124,7 @@ class MainForm : Form
     {
         bookCard.FileName = name; bookCard.Invalidate();
         bookCard2.FileName = name; bookCard2.Invalidate();
+        if (bookCard3 != null) { bookCard3.FileName = name; bookCard3.Invalidate(); }
     }
 
     void ImportUsage(string path)
@@ -4807,6 +5254,12 @@ class MainForm : Form
         catch (Exception ex) { SetStatus(false, "讀取 Book 失敗:" + ex.Message); return; }
         bookFile = b;
         SetBookCards(b.FileName);
+        if (tabs.SelectedIndex == 4)       // 在「更新資訊」頁拖入的 Book:留在這一頁,和已供氣機台比對
+        {
+            if (supplyFile != null) RunSupplyCompare();
+            else SetStatus(true, "已讀取 Book「" + b.Sheet + "」" + b.Rows.Count + " 個點位。請再拖入已供氣機台。");
+            return;
+        }
         tabs.SelectedIndex = 5;
         if (form != null) RunFormCompare();
         else SetStatus(true, "已讀取 Book「" + b.Sheet + "」" + b.Rows.Count + " 個點位。請再拖入表單。");
@@ -4820,7 +5273,9 @@ class MainForm : Form
         catch (Exception ex) { SetStatus(false, "讀取檔案失敗:" + ex.Message); return; }
         bool isUsage = false;
         if (!isForm) { try { isUsage = UsageFile.LooksLikeUsage(path); } catch (Exception) { } }
-        if (isForm) ImportForm(path); else if (isUsage) ImportUsage(path); else ImportBook(path);
+        bool isSupply = false;
+        if (!isForm && !isUsage) { try { isSupply = SupplyFile.LooksLike(path); } catch (Exception) { } }
+        if (isForm) ImportForm(path); else if (isUsage) ImportUsage(path); else if (isSupply) ImportSupply(path); else ImportBook(path);
     }
 
     static bool GasEq(string a, string b)
