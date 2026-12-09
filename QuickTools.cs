@@ -11,7 +11,7 @@ using System.Windows.Forms;
 [assembly: AssemblyTitle("Quick book")]
 [assembly: AssemblyProduct("Quick book")]
 [assembly: AssemblyDescription("Excel 輔助工具:VMB 點位的篩選、填寫與整理")]
-[assembly: AssemblyVersion("2.14.0.0")]
+[assembly: AssemblyVersion("2.15.0.0")]
 
 // ===== 以晚期繫結 (late binding) 控制執行中的 Excel,不需要安裝任何元件 =====
 static class Xl
@@ -3516,7 +3516,7 @@ class MainForm : Form
     Label lblPipe;
     const string NoChange = "(不變更)";
     const string DefaultSupply = "預排";   // 自動填寫分頁 Supply Status 的預設值
-    const string AppVersion = "B 2.14";     // 版本顯示 (視窗右上角),改版時修改這裡
+    const string AppVersion = "B 2.15";     // 版本顯示 (視窗右上角),改版時修改這裡
     TextBox tbToolQ, tbSupDate, tbSupTools;
     PdfDrawing pdf;                 // 匯入的單線圖
     List<string> pdfGases;          // 單線圖上的氣體 (GAS Name 只能選這些;null = 不限制)
@@ -3586,12 +3586,12 @@ class MainForm : Form
         FormBorderStyle = FormBorderStyle.FixedDialog;
         MaximizeBox = false;
         StartPosition = FormStartPosition.CenterScreen;
-        ClientSize = new Size(472, 736);
+        ClientSize = new Size(472, 780);
         TopMost = true;
 
         stepBar = new StepBar { Location = new Point(8, 6), Size = new Size(456, 34) };
         Controls.Add(stepBar);
-        tabs = new TabControlEx { Location = new Point(8, 44), Size = new Size(456, 580), DrawMode = TabDrawMode.OwnerDrawFixed, ItemSize = new Size(72, 30), SizeMode = TabSizeMode.Fixed, Padding = new Point(6, 4) };
+        tabs = new TabControlEx { Location = new Point(8, 44), Size = new Size(456, 624), DrawMode = TabDrawMode.OwnerDrawFixed, ItemSize = new Size(72, 30), SizeMode = TabSizeMode.Fixed, Padding = new Point(6, 4) };
         tabs.DrawItem += DrawTab;
         TabPage tpF = new TabPage("篩選");
         TabPage tpA = new TabPage("自動填寫");
@@ -3624,7 +3624,7 @@ class MainForm : Form
         lblVer = new Label
         {
             Text = AppVersion, AutoSize = false, TextAlign = ContentAlignment.MiddleRight,
-            Location = new Point(410, 706), Size = new Size(54, 22),
+            Location = new Point(410, 750), Size = new Size(54, 22),
             ForeColor = Ui.Muted, BackColor = Color.Transparent
         };
         Controls.Add(lblVer);
@@ -3638,11 +3638,11 @@ class MainForm : Form
         updTimer.Tick += delegate { updTimer.Interval = 20 * 60 * 1000; StartUpdateCheck(false); };
         updTimer.Start();
 
-        status = new StatusBanner { Location = new Point(8, 632), Size = new Size(456, 66), ForeColor = Color.DimGray };
+        status = new StatusBanner { Location = new Point(8, 676), Size = new Size(456, 66), ForeColor = Color.DimGray };
         status.Text = "請先切換到資料所在的工作表。";
         Controls.Add(status);
 
-        chkTop = new RoundCheck { Text = "視窗置頂 (浮在 Excel 上方)", Checked = true, Location = new Point(14, 706), AutoSize = true };
+        chkTop = new RoundCheck { Text = "視窗置頂 (浮在 Excel 上方)", Checked = true, Location = new Point(14, 750), AutoSize = true };
         chkTop.CheckedChanged += delegate { TopMost = chkTop.Checked; };
         Controls.Add(chkTop);
 
@@ -3701,7 +3701,7 @@ class MainForm : Form
         if (s <= 1.01f) return;
         SuspendLayout();
         Scale(new SizeF(s, s));
-        ClientSize = new Size(Ui.P(472), Ui.P(736));
+        ClientSize = new Size(Ui.P(472), Ui.P(780));
         tabs.ItemSize = new Size(Ui.P(72), Ui.P(30));
         foreach (ListView lv in new ListView[] { lvPdf, lvPts, lvForm })
             if (lv != null) foreach (ColumnHeader ch in lv.Columns) ch.Width = Ui.P(ch.Width);
@@ -4048,22 +4048,22 @@ class MainForm : Form
         supplyCard.Click += delegate { Run(delegate { ImportSupply(null); }); };
         p.Controls.Add(supplyCard);
 
-        lvSup = new ListView { Location = new Point(12, 298), Size = new Size(424, 134), View = View.Details, FullRowSelect = true, HideSelection = false, Font = small };
+        lvSup = new ListView { Location = new Point(12, 298), Size = new Size(424, 178), View = View.Details, FullRowSelect = true, HideSelection = false, Font = small };
         lvSup.Columns.Add("機台", 84); lvSup.Columns.Add("氣體", 82); lvSup.Columns.Add("已供氣", 74); lvSup.Columns.Add("Book 狀態", 70); lvSup.Columns.Add("動作", 96);
         p.Controls.Add(lvSup);
 
-        Button upd = new RoundButton { Text = "更新已供氣機台", Location = new Point(12, 440), Size = new Size(206, 34) };
+        Button upd = new RoundButton { Text = "更新已供氣機台", Location = new Point(12, 484), Size = new Size(206, 34) };
         upd.Click += delegate { Run(UpdateSupplyFile); };
-        Button rel = new RoundButton { Text = "重新載入已供氣.xlsx", Location = new Point(230, 440), Size = new Size(206, 34) };
+        Button rel = new RoundButton { Text = "重新載入已供氣.xlsx", Location = new Point(230, 484), Size = new Size(206, 34) };
         rel.Click += delegate { Run(ReloadSupply); };
-        Button flt = new RoundButton { Text = "篩選供氣機台", Location = new Point(12, 482), Size = new Size(133, 34) };
+        Button flt = new RoundButton { Text = "篩選供氣機台", Location = new Point(12, 526), Size = new Size(133, 34) };
         flt.Click += delegate { Run(FilterSupplyTools); };
-        Button pink = new RoundButton { Text = "預排 → 供氣中", Location = new Point(157, 482), Size = new Size(133, 34), Primary = true };
+        Button pink = new RoundButton { Text = "預排 → 供氣中", Location = new Point(157, 526), Size = new Size(133, 34), Primary = true };
         pink.Click += delegate { Run(SupplyToBook); };
-        Button clr = new RoundButton { Text = "清除篩選", Location = new Point(302, 482), Size = new Size(133, 34) };
+        Button clr = new RoundButton { Text = "清除篩選", Location = new Point(302, 526), Size = new Size(133, 34) };
         clr.Click += delegate { Run(ClearFilter); };
         p.Controls.Add(upd); p.Controls.Add(rel); p.Controls.Add(flt); p.Controls.Add(pink); p.Controls.Add(clr);
-        p.Controls.Add(new RichHint { Location = new Point(12, 524), Size = new Size(424, 20), Text = "提醒: 請{打開}book檔  請{關閉}已供氣機台" });
+        p.Controls.Add(new RichHint { Location = new Point(12, 568), Size = new Size(424, 20), Text = "提醒: 請{打開}book檔  請{關閉}已供氣機台" });
     }
 
     // ---- 已供氣機台:讀檔 / 比對 / 更新 ----
