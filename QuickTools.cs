@@ -11,7 +11,7 @@ using System.Windows.Forms;
 [assembly: AssemblyTitle("Quick book")]
 [assembly: AssemblyProduct("Quick book")]
 [assembly: AssemblyDescription("Excel 輔助工具:VMB 點位的篩選、填寫與整理")]
-[assembly: AssemblyVersion("2.24.0.0")]
+[assembly: AssemblyVersion("2.25.0.0")]
 
 // ===== 以晚期繫結 (late binding) 控制執行中的 Excel,不需要安裝任何元件 =====
 static class Xl
@@ -3752,7 +3752,7 @@ class MainForm : Form
     Label lblPipe;
     const string NoChange = "(不變更)";
     const string DefaultSupply = "預排";   // 自動填寫分頁 Supply Status 的預設值
-    const string AppVersion = "B 2.24";     // 版本顯示 (視窗右上角),改版時修改這裡
+    const string AppVersion = "B 2.25";     // 版本顯示 (視窗右上角),改版時修改這裡
     TextBox tbToolQ, tbSupDate, tbSupTools;
     PdfDrawing pdf;                 // 匯入的單線圖
     List<string> pdfGases;          // 單線圖上的氣體 (GAS Name 只能選這些;null = 不限制)
@@ -4561,7 +4561,8 @@ class MainForm : Form
         int shown = 0;
         foreach (SupCmp c in todo) { if (shown++ >= 10) { sb.AppendLine("…還有 " + (todo.Count - 10) + " 列"); break; } sb.AppendLine(c.Tool + " " + c.Gas + "  " + c.Action); }
         sb.AppendLine(); sb.AppendLine("同時會更新已供氣機台檔「" + supplyFile.FileName + "」的「book更新狀態」:有日期的對應列填 Y,Book 沒有的機台標「book無」。"); sb.AppendLine("此動作無法復原,建議先備份。是否繼續?");
-        if (MessageBox.Show(this, sb.ToString(), "預排 → 供氣中", MessageBoxButtons.YesNo, MessageBoxIcon.Warning) != DialogResult.Yes) { SetStatus(false, "已取消。"); return; }
+        // Book 沒有要改的列時,直接更新已供氣機台檔的「book更新狀態」,不再詢問
+        if (todo.Count > 0 && MessageBox.Show(this, sb.ToString(), "預排 → 供氣中", MessageBoxButtons.YesNo, MessageBoxIcon.Warning) != DialogResult.Yes) { SetStatus(false, "已取消。"); return; }
         object cells = Xl.Get(sd.Ws, "Cells");
         foreach (SupCmp c in todo)
         {
