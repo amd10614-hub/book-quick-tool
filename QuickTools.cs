@@ -11,7 +11,7 @@ using System.Windows.Forms;
 [assembly: AssemblyTitle("Quick book")]
 [assembly: AssemblyProduct("Quick book")]
 [assembly: AssemblyDescription("Excel 輔助工具:VMB 點位的篩選、填寫與整理")]
-[assembly: AssemblyVersion("2.17.0.0")]
+[assembly: AssemblyVersion("2.18.0.0")]
 
 // ===== 以晚期繫結 (late binding) 控制執行中的 Excel,不需要安裝任何元件 =====
 static class Xl
@@ -3630,7 +3630,7 @@ class MainForm : Form
     Label lblPipe;
     const string NoChange = "(不變更)";
     const string DefaultSupply = "預排";   // 自動填寫分頁 Supply Status 的預設值
-    const string AppVersion = "B 2.17";     // 版本顯示 (視窗右上角),改版時修改這裡
+    const string AppVersion = "B 2.18";     // 版本顯示 (視窗右上角),改版時修改這裡
     TextBox tbToolQ, tbSupDate, tbSupTools;
     PdfDrawing pdf;                 // 匯入的單線圖
     List<string> pdfGases;          // 單線圖上的氣體 (GAS Name 只能選這些;null = 不限制)
@@ -4044,9 +4044,6 @@ class MainForm : Form
         Button clearFilterBtn = new RoundButton { Text = "清除篩選", Location = new Point(274, 322), Size = new Size(76, 32) };
         clearFilterBtn.Click += delegate { Run(ClearFilter); };
         p.Controls.Add(clearFilterBtn);
-        Button picBtn = new RoundButton { Text = "輸出圖片", Location = new Point(354, 322), Size = new Size(82, 32) };
-        picBtn.Click += delegate { Run(delegate { ExportBookPicture("tool"); }); };
-        p.Controls.Add(picBtn);
 
         p.Controls.Add(new Label
         {
@@ -5030,11 +5027,13 @@ class MainForm : Form
         };
 
         Button go = new RoundButton { Text = "執行篩選", Location = new Point(12, 158), Size = new Size(120, 34) };
-        Button clr = new RoundButton { Text = "清除篩選", Location = new Point(140, 158), Size = new Size(120, 34) };
+        Button clr = new RoundButton { Text = "清除篩選", Location = new Point(141, 158), Size = new Size(120, 34) };
+        Button pic = new RoundButton { Text = "輸出圖片", Location = new Point(270, 158), Size = new Size(120, 34) };
+        pic.Click += delegate { Run(delegate { ExportBookPicture("tool"); }); };
+        new ToolTip().SetToolTip(go, "Ctrl+Enter 也可執行");
         go.Click += delegate { Run(RunPointsFilter); };
         clr.Click += delegate { Run(ClearPoints); };
-        p.Controls.Add(go); p.Controls.Add(clr);
-        p.Controls.Add(new Label { Text = "Ctrl+Enter 也可執行", Location = new Point(268, 168), AutoSize = true, ForeColor = Color.DimGray, Font = new Font("Microsoft JhengHei UI", 8.5f) });
+        p.Controls.Add(go); p.Controls.Add(clr); p.Controls.Add(pic);
 
         lblPts = new Label { Location = new Point(12, 202), Size = new Size(378, 22), ForeColor = Color.DimGray };
         p.Controls.Add(lblPts);
@@ -5053,16 +5052,12 @@ class MainForm : Form
         { if (e.Control && e.KeyCode == Keys.C) { e.SuppressKeyPress = true; Run(delegate { CopyPts(false); }); } };
         p.Controls.Add(lvPts);
 
-        Button c1 = new RoundButton { Text = "複製選取", Location = new Point(12, 344), Size = new Size(120, 34) };
-        Button c2 = new RoundButton { Text = "複製全部", Location = new Point(140, 344), Size = new Size(120, 34) };
+        Button c1 = new RoundButton { Text = "複製選取", Location = new Point(12, 344), Size = new Size(184, 34) };
+        Button c2 = new RoundButton { Text = "複製全部", Location = new Point(206, 344), Size = new Size(184, 34) };
+        ToolTip tipCp = new ToolTip(); tipCp.SetToolTip(c1, "雙擊清單或 Ctrl+C 也可複製");
         c1.Click += delegate { Run(delegate { CopyPts(false); }); };
         c2.Click += delegate { Run(delegate { CopyPts(true); }); };
         p.Controls.Add(c1); p.Controls.Add(c2);
-        p.Controls.Add(new Label
-        {
-            Text = "雙擊或 Ctrl+C 複製",
-            Location = new Point(268, 352), AutoSize = true, ForeColor = Color.DimGray, Font = new Font("Microsoft JhengHei UI", 8.5f)
-        });
 
         // ---- Mail 資訊 ----
         p.Controls.Add(L("Mail 資訊", 12, 388));
@@ -5071,10 +5066,10 @@ class MainForm : Form
         cbMail.SelectedIndex = 0;
         cbMail.SelectedIndexChanged += delegate { UpdateMailPreview(); };
         p.Controls.Add(cbMail);
-        Button mTo = new RoundButton { Text = "複製收件者", Location = new Point(140, 409), Size = new Size(120, 34) };
-        Button mCc = new RoundButton { Text = "複製 CC", Location = new Point(268, 409), Size = new Size(120, 34) };
-        Button mSub = new RoundButton { Text = "複製標題", Location = new Point(12, 449), Size = new Size(120, 34) };
-        Button mBody = new RoundButton { Text = "複製內文", Location = new Point(140, 449), Size = new Size(120, 34) };
+        Button mTo = new RoundButton { Text = "複製收件者", Location = new Point(141, 409), Size = new Size(120, 34) };
+        Button mCc = new RoundButton { Text = "複製 CC", Location = new Point(270, 409), Size = new Size(120, 34) };
+        Button mSub = new RoundButton { Text = "複製標題", Location = new Point(12, 449), Size = new Size(184, 34) };
+        Button mBody = new RoundButton { Text = "複製內文", Location = new Point(206, 449), Size = new Size(184, 34) };
         mTo.Click += delegate { Run(delegate { CopyMailList("\u6536\u4ef6\u8005", "收件者"); }); };
         mCc.Click += delegate { Run(delegate { CopyMailList("CC", "CC"); }); };
         mSub.Click += delegate { Run(delegate { CopyMailText(true); }); };
@@ -6760,8 +6755,9 @@ class MainForm : Form
         if (kind == "supply") name = "已供氣_" + DateTime.Today.ToString("yyyyMMdd") + ".png";
         else
         {
-            string t = Regex.Replace(fb[1].Text ?? "", @"[\\/:*?""<>|\s]", "");
-            if (t.Length == 0) { SetStatus(false, "請先在「機台碼」欄填入機台碼 (檔名用「機台碼_book.png」)。"); return; }
+            List<string> qt = SplitTerms(tbToolQ.Text ?? "", false);
+            string t = Regex.Replace(qt.Count > 0 ? qt[0] : (fb[1].Text ?? ""), @"[\\/:*?""<>|\s]", "");
+            if (t.Length == 0) { SetStatus(false, "請先在篩選欄填入機台碼 (檔名用「機台碼_book.png」)。"); return; }
             name = t + "_book.png";
         }
         int c1, c2;
