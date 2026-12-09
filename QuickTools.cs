@@ -11,7 +11,7 @@ using System.Windows.Forms;
 [assembly: AssemblyTitle("Quick book")]
 [assembly: AssemblyProduct("Quick book")]
 [assembly: AssemblyDescription("Excel 輔助工具:VMB 點位的篩選、填寫與整理")]
-[assembly: AssemblyVersion("2.23.0.0")]
+[assembly: AssemblyVersion("2.24.0.0")]
 
 // ===== 以晚期繫結 (late binding) 控制執行中的 Excel,不需要安裝任何元件 =====
 static class Xl
@@ -3752,7 +3752,7 @@ class MainForm : Form
     Label lblPipe;
     const string NoChange = "(不變更)";
     const string DefaultSupply = "預排";   // 自動填寫分頁 Supply Status 的預設值
-    const string AppVersion = "B 2.23";     // 版本顯示 (視窗右上角),改版時修改這裡
+    const string AppVersion = "B 2.24";     // 版本顯示 (視窗右上角),改版時修改這裡
     TextBox tbToolQ, tbSupDate, tbSupTools;
     PdfDrawing pdf;                 // 匯入的單線圖
     List<string> pdfGases;          // 單線圖上的氣體 (GAS Name 只能選這些;null = 不限制)
@@ -4392,6 +4392,7 @@ class MainForm : Form
         return "";
     }
     static string FamLetters(string fam) { return fam == "A1A2" ? "123456" : fam == "A3" ? "LM" : fam == "A3-2" ? "PQ" : ""; }
+    public static bool ToolInFamilyPub(string t, string f) { return ToolInFamily(t, f); }
     static bool ToolInFamily(string tool, string fam)
     {
         string L = FamLetters(fam);
@@ -4549,13 +4550,13 @@ class MainForm : Form
         List<SupCmp> todo = new List<SupCmp>();
         int set = 0, dat = 0;
         foreach (SupCmp c in cmpL) if (c.Kind == "set" || c.Kind == "date") { todo.Add(c); if (c.Kind == "set") set++; else dat++; }
-        if (todo.Count == 0) { SetStatus(true, "沒有需要改的列 (Book 裡沒有「預排」且已供氣的氣體)。"); return; }
         int cSup = sd.Need("Supply Status"), cDate = 0;
         bool hasDate = sd.Find("Supply Date", out cDate);
         StringBuilder sb = new StringBuilder();
         if (bookFile != null && sd.BookName.Length > 0 && !string.Equals(sd.BookName, bookFile.FileName, StringComparison.OrdinalIgnoreCase))
             sb.AppendLine("注意:Excel 目前的活頁簿是「" + sd.BookName + "」,和拖入的 Book「" + bookFile.FileName + "」不同,會改 Excel 目前這份。\n");
-        sb.AppendLine("將在 Excel「" + sd.BookName + "」改 " + set + " 列的 Supply Status:預排 → 供氣中" + (dat > 0 ? ",另補 " + dat + " 列的供氣日期" : "") + (hasDate ? "(填入已供氣機台的送氣時間)。" : "(Book 找不到 Supply Date 欄,不填日期)。"));
+        if (todo.Count == 0) sb.AppendLine("Excel Book「" + sd.BookName + "」沒有需要改的列 (已經是供氣中,或沒有對應的氣體)。");
+        else sb.AppendLine("將在 Excel「" + sd.BookName + "」改 " + set + " 列的 Supply Status:預排 → 供氣中" + (dat > 0 ? ",另補 " + dat + " 列的供氣日期" : "") + (hasDate ? "(填入已供氣機台的送氣時間)。" : "(Book 找不到 Supply Date 欄,不填日期)。"));
         sb.AppendLine();
         int shown = 0;
         foreach (SupCmp c in todo) { if (shown++ >= 10) { sb.AppendLine("…還有 " + (todo.Count - 10) + " 列"); break; } sb.AppendLine(c.Tool + " " + c.Gas + "  " + c.Action); }
@@ -4583,13 +4584,14 @@ class MainForm : Form
             if (noBook.Contains(K(r.Tool))) { if (r.BookState != "book無") marks[r.Row] = "book無"; nNo++; }
             else if (r.BookState == "book無" && !marks.ContainsKey(r.Row)) marks[r.Row] = "";      // Book 後來有了,清掉舊的「book無」
         }
+        if (marks.Count == 0 && todo.Count == 0) { SetStatus(true, "沒有需要改的列:Book 已是供氣中,已供氣機台檔的「book更新狀態」也沒有要更新的列。"); return; }
         if (marks.Count > 0)
         {
             try { supplyFile.MarkStatus(marks); supplyFile = SupplyFile.Load(supplyFile.Path); markMsg = ";已供氣機台檔「book更新狀態」填 Y " + mark.Count + " 列、Book 沒有的機台標「book無」"; }
             catch (System.IO.IOException ex) { markMsg = ";但「" + supplyFile.FileName + "」寫不進去 (可能在 Excel 開著,關閉後再按一次):" + ex.Message; }
         }
         RunSupplyCompare();
-        SetStatus(true, "已改 Excel Book:" + set + " 列 Supply Status 預排 → 供氣中" + (hasDate ? ",供氣日期已填入" : "") + (dat > 0 ? ",補日期 " + dat + " 列" : "") + markMsg + "。");
+        SetStatus(true, (todo.Count == 0 ? "Excel Book 沒有要改的列" : "已改 Excel Book:" + set + " 列 Supply Status 預排 → 供氣中") + (todo.Count > 0 && hasDate ? ",供氣日期已填入" : "") + (dat > 0 ? ",補日期 " + dat + " 列" : "") + markMsg + "。");
     }
 
     static string Info(RowItem r)
