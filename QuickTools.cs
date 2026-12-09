@@ -11,7 +11,7 @@ using System.Windows.Forms;
 [assembly: AssemblyTitle("Quick book")]
 [assembly: AssemblyProduct("Quick book")]
 [assembly: AssemblyDescription("Excel 輔助工具:VMB 點位的篩選、填寫與整理")]
-[assembly: AssemblyVersion("2.18.0.0")]
+[assembly: AssemblyVersion("2.19.0.0")]
 
 // ===== 以晚期繫結 (late binding) 控制執行中的 Excel,不需要安裝任何元件 =====
 static class Xl
@@ -3183,7 +3183,7 @@ class UsageFile
                 string tx = Text(ce);
                 if (IsDateCell(ce) && ce.GetAttribute("t") != "s" && ce.GetAttribute("t") != "inlineStr")
                 { double v; if (double.TryParse(tx, NumberStyles.Float, CultureInfo.InvariantCulture, out v)) { try { tx = new DateTime(1899, 12, 30).AddDays(v).ToString(dfmt, CultureInfo.InvariantCulture); } catch (Exception) { } } }
-                t[col - cDate] = tx.Replace("\r", "").TrimEnd();
+                t[col - cDate] = tx.Replace("\r", "").TrimEnd(new char[] { ' ', '\n' });
                 int s; if (int.TryParse(ce.GetAttribute("s"), out s) && s >= 0 && s < xfFill.Count) f[col - cDate] = xfFill[s];
                 if (col == cTool) tc = tx;
             }
@@ -3630,7 +3630,7 @@ class MainForm : Form
     Label lblPipe;
     const string NoChange = "(不變更)";
     const string DefaultSupply = "預排";   // 自動填寫分頁 Supply Status 的預設值
-    const string AppVersion = "B 2.18";     // 版本顯示 (視窗右上角),改版時修改這裡
+    const string AppVersion = "B 2.19";     // 版本顯示 (視窗右上角),改版時修改這裡
     TextBox tbToolQ, tbSupDate, tbSupTools;
     PdfDrawing pdf;                 // 匯入的單線圖
     List<string> pdfGases;          // 單線圖上的氣體 (GAS Name 只能選這些;null = 不限制)
@@ -6773,18 +6773,37 @@ class MainForm : Form
         object ws = sd.Ws;
         object rng = Xl.Get(ws, "Range", XlCol(c1) + sd.TopHR + ":" + XlCol(c2) + sd.LastRow);
         double w = Convert.ToDouble(Xl.Get(rng, "Width")), h = Convert.ToDouble(Xl.Get(rng, "Height"));
-        Xl.Call(rng, "CopyPicture", 1, -4147);                      // 依畫面所見 (隱藏的列不會出現),圖片格式
-        object co = Xl.Call(Xl.Get(ws, "ChartObjects"), "Add", 0.0, 0.0, w + 2, h + 2);
+        if (System.IO.File.Exists(path)) System.IO.File.Delete(path);
+        string firstErr = "";
         try
         {
-            object ch = Xl.Get(co, "Chart");
-            try { Xl.Set(Xl.Get(Xl.Get(Xl.Get(ch, "ChartArea"), "Format"), "Line"), "Visible", 0); } catch (Exception) { }
-            Xl.Call(ch, "Paste");
-            if (System.IO.File.Exists(path)) System.IO.File.Delete(path);
-            Xl.Call(ch, "Export", path, "PNG");
+            Xl.Method(rng, "CopyPicture", 1, -4147);                 // 依畫面所見 (隱藏的列不會出現),圖片格式
+            object cos; try { cos = Xl.Get(ws, "ChartObjects"); } catch (Exception) { cos = Xl.Method(ws, "ChartObjects"); }
+            object co = Xl.Method(cos, "Add", 0.0, 0.0, w + 2, h + 2);
+            try
+            {
+                object ch = Xl.Get(co, "Chart");
+                try { Xl.Set(Xl.Get(Xl.Get(Xl.Get(ch, "ChartArea"), "Format"), "Line"), "Visible", 0); } catch (Exception) { }
+                Xl.Method(ch, "Paste");
+                Xl.Method(ch, "Export", path, "PNG");
+            }
+            finally { try { Xl.Method(co, "Delete"); } catch (Exception) { } }
         }
-        finally { try { Xl.Call(co, "Delete"); } catch (Exception) { } try { Xl.Set(Xl.App(), "CutCopyMode", false); } catch (Exception) { } }
-        if (!System.IO.File.Exists(path)) { SetStatus(false, "Excel 沒有產生圖片 (範圍可能太大)。"); return; }
+        catch (Exception ex) { firstErr = Xl.Msg(ex); }
+        if (!System.IO.File.Exists(path))
+        {
+            // 備用:複製成點陣圖,再從剪貼簿存檔
+            try
+            {
+                Xl.Method(rng, "CopyPicture", 1, 2);
+                Image im = null;
+                for (int i = 0; i < 10 && im == null; i++) { im = Clipboard.GetImage(); if (im == null) System.Threading.Thread.Sleep(150); }
+                if (im != null) { using (im) im.Save(path, System.Drawing.Imaging.ImageFormat.Png); }
+            }
+            catch (Exception ex2) { if (firstErr.Length == 0) firstErr = Xl.Msg(ex2); }
+        }
+        try { Xl.Set(Xl.App(), "CutCopyMode", false); } catch (Exception) { }
+        if (!System.IO.File.Exists(path)) { SetStatus(false, "Excel 沒有產生圖片 (範圍可能太大)。" + (firstErr.Length > 0 ? firstErr : "")); return; }
         bool clip = CopyImageFile(path);
         SetStatus(true, "已輸出圖片:" + path + (clip ? ",並複製到剪貼簿。" : "。(剪貼簿複製失敗)"));
     }
