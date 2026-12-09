@@ -11,7 +11,7 @@ using System.Windows.Forms;
 [assembly: AssemblyTitle("Quick book")]
 [assembly: AssemblyProduct("Quick book")]
 [assembly: AssemblyDescription("Excel 輔助工具:VMB 點位的篩選、填寫與整理")]
-[assembly: AssemblyVersion("1.98.0.0")]
+[assembly: AssemblyVersion("1.99.0.0")]
 
 // ===== 以晚期繫結 (late binding) 控制執行中的 Excel,不需要安裝任何元件 =====
 static class Xl
@@ -3365,6 +3365,26 @@ class SupplyFile
         SgForm.PatchParts(Path, parts);
     }
 
+    // 「book更新狀態」欄 (E) 填 Y;rows = 檔案裡的列號
+    public void MarkBookUpdated(List<int> rows)
+    {
+        HashSet<int> want = new HashSet<int>(rows);
+        foreach (System.Xml.XmlNode n in doc.GetElementsByTagName("row"))
+        {
+            System.Xml.XmlElement re = (System.Xml.XmlElement)n;
+            int rn; int.TryParse(re.GetAttribute("r"), out rn);
+            if (want.Contains(rn)) SetInline(GetCell(re, 5), "Y");
+        }
+        Dictionary<string, byte[]> parts = new Dictionary<string, byte[]>(StringComparer.OrdinalIgnoreCase);
+        using (System.IO.MemoryStream ms = new System.IO.MemoryStream())
+        {
+            System.Xml.XmlWriterSettings st = new System.Xml.XmlWriterSettings(); st.Encoding = new UTF8Encoding(false);
+            using (System.Xml.XmlWriter w = System.Xml.XmlWriter.Create(ms, st)) doc.Save(w);
+            parts[sheetPath] = ms.ToArray();
+        }
+        SgForm.PatchParts(Path, parts);
+    }
+
     static void Renumber(System.Xml.XmlElement row, int n)
     {
         row.SetAttribute("r", n.ToString());
@@ -3396,7 +3416,7 @@ class MainForm : Form
     Label lblPipe;
     const string NoChange = "(不變更)";
     const string DefaultSupply = "預排";   // 自動填寫分頁 Supply Status 的預設值
-    const string AppVersion = "B 1.98";     // 版本顯示 (視窗右上角),改版時修改這裡
+    const string AppVersion = "B 1.99";     // 版本顯示 (視窗右上角),改版時修改這裡
     TextBox tbToolQ, tbSupDate, tbSupTools;
     PdfDrawing pdf;                 // 匯入的單線圖
     List<string> pdfGases;          // 單線圖上的氣體 (GAS Name 只能選這些;null = 不限制)
@@ -3562,7 +3582,7 @@ class MainForm : Form
         foreach (TabPage tp in tabs.TabPages)
             foreach (Control c in tp.Controls)
             {
-                if (tp.Text == "表單填入") break;
+                if (tp.Text == "表單填入" || tp.Text == "更新資訊") break;
                 if (c.Right > 420) continue;      // 已經是滿版寬度
                 c.Left = 12 + (int)Math.Round((c.Left - 12) * k);
                 c.Width = (int)Math.Round(c.Width * k);
@@ -3943,7 +3963,7 @@ class MainForm : Form
 
     // ---- 已供氣機台:讀檔 / 比對 / 更新 ----
     class BookEnt { public string Tool = "", Gas = "", Supply = "", SupDate = ""; public int Row; }
-    class SupCmp { public BookEnt B; public string Tool = "", Gas = "", FileTxt = "", Action = "", Kind = ""; public DateTime? Date; }
+    class SupCmp { public SupRow S; public BookEnt B; public string Tool = "", Gas = "", FileTxt = "", Action = "", Kind = ""; public DateTime? Date; }
 
     void ImportSupply(string path)
     {
@@ -4021,7 +4041,7 @@ class MainForm : Form
             foreach (BookEnt e in es)
             {
                 SupCmp c = new SupCmp(); c.B = e; c.Tool = tool; c.Gas = e.Gas;
-                SupRow r = supplyFile.Resolve(tool, e.Gas);
+                SupRow r = supplyFile.Resolve(tool, e.Gas); c.S = r;
                 if (r == null) { c.FileTxt = "-"; c.Action = "檔案沒列這個氣體"; c.Kind = "skip"; }
                 else if (!r.Status.Equals("Y", StringComparison.OrdinalIgnoreCase)) { c.FileTxt = "N"; c.Action = "尚未供氣 (N)"; c.Kind = "skip"; }
                 else
@@ -4131,8 +4151,17 @@ class MainForm : Form
             if (c.Kind == "set") WriteText(cells, c.B.Row, cSup, "供氣中");
             if (hasDate && c.Date.HasValue) WriteText(cells, c.B.Row, cDate, c.Date.Value.ToString("yyyy/MM/dd"));
         }
+        // 比對並更新 Book 後,已供氣機台檔裡對應列的「book更新狀態」填 Y
+        List<int> mark = new List<int>();
+        foreach (SupCmp c in cmpL) if (c.S != null && (c.Kind == "set" || c.Kind == "date" || c.Kind == "ok") && !mark.Contains(c.S.Row)) mark.Add(c.S.Row);
+        string markMsg = "";
+        if (mark.Count > 0)
+        {
+            try { supplyFile.MarkBookUpdated(mark); supplyFile = SupplyFile.Load(supplyFile.Path); markMsg = ";已供氣機台檔「book更新狀態」填 Y " + mark.Count + " 列"; }
+            catch (System.IO.IOException ex) { markMsg = ";但「" + supplyFile.FileName + "」寫不進去 (可能在 Excel 開著):" + ex.Message; }
+        }
         RunSupplyCompare();
-        SetStatus(true, "已改 Excel Book:" + set + " 列 Supply Status 預排 → 供氣中" + (hasDate ? ",供氣日期已填入" : "") + (dat > 0 ? ",補日期 " + dat + " 列" : "") + "。");
+        SetStatus(true, "已改 Excel Book:" + set + " 列 Supply Status 預排 → 供氣中" + (hasDate ? ",供氣日期已填入" : "") + (dat > 0 ? ",補日期 " + dat + " 列" : "") + markMsg + "。");
     }
 
     static string Info(RowItem r)
