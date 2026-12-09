@@ -11,7 +11,7 @@ using System.Windows.Forms;
 [assembly: AssemblyTitle("Quick book")]
 [assembly: AssemblyProduct("Quick book")]
 [assembly: AssemblyDescription("Excel 輔助工具:VMB 點位的篩選、填寫與整理")]
-[assembly: AssemblyVersion("2.01.0.0")]
+[assembly: AssemblyVersion("2.02.0.0")]
 
 // ===== 以晚期繫結 (late binding) 控制執行中的 Excel,不需要安裝任何元件 =====
 static class Xl
@@ -3217,7 +3217,7 @@ class SupplyFile
                 else if (col == 3) r.Status = tx;
                 else if (col == 4) dRaw = tx;
             }
-            if (r.Tool.Length == 0) continue;
+            if (r.Tool.Length == 0 || Regex.IsMatch(r.Tool, @"^【.*】$")) continue;      // 區域橫列不是機台
             r.DateText = dRaw; r.Date = ParseDate(dRaw);
             if (r.Gas.Length == 0) r.IsAll = true;
             else if (r.Gas.StartsWith("其他氣體"))
@@ -3351,6 +3351,8 @@ class SupplyFile
             }
             else { Renumber(re, rn + shift); outRows.Add(re); lastRow = rn + shift; }
         }
+        outRows = Regroup(outRows);
+        lastRow = outRows.Count == 0 ? 1 : int.Parse(outRows[outRows.Count - 1].GetAttribute("r"));
         sd.RemoveAll();
         foreach (System.Xml.XmlElement re in outRows) sd.AppendChild(re);
         foreach (System.Xml.XmlNode n in doc.GetElementsByTagName("dimension")) ((System.Xml.XmlElement)n).SetAttribute("ref", "A1:E" + lastRow);
@@ -3363,6 +3365,70 @@ class SupplyFile
             parts[sheetPath] = ms.ToArray();
         }
         SgForm.PatchParts(Path, parts);
+    }
+
+    // 機台碼第六位 → 區域 + 樓層:1、2 = A1 3F;3 = A1 5F;4、5 = A2 3F;6 = A2 5F;L = A3 3F;M = A3 5F;P = A3-2 3F;Q = A3-2 5F
+    static readonly string[] AreaOrder = { "A1 3F", "A1 5F", "A2 3F", "A2 5F", "A3 3F", "A3 5F", "A3-2 3F", "A3-2 5F", "其他" };
+    public static string AreaOf(string tool)
+    {
+        string t = Regex.Replace(tool ?? "", @"\s", "");
+        if (t.Length < 6) return "其他";
+        switch (char.ToUpperInvariant(t[5]))
+        {
+            case '1': case '2': return "A1 3F";
+            case '3': return "A1 5F";
+            case '4': case '5': return "A2 3F";
+            case '6': return "A2 5F";
+            case 'L': return "A3 3F";
+            case 'M': return "A3 5F";
+            case 'P': return "A3-2 3F";
+            case 'Q': return "A3-2 5F";
+        }
+        return "其他";
+    }
+
+    string FirstCellText(System.Xml.XmlElement row)
+    {
+        foreach (System.Xml.XmlNode n in row.ChildNodes)
+        {
+            System.Xml.XmlElement ce = n as System.Xml.XmlElement;
+            if (ce != null && ce.LocalName == "c" && ColOfRef(ce.GetAttribute("r")) == 1) return CellText(ce).Trim();
+        }
+        return "";
+    }
+
+    // 依區域/樓層重新排序,每區機台最上方插入一列「【區域】」橫列 (舊的橫列先拿掉再重建,重複按不會重複加)
+    List<System.Xml.XmlElement> Regroup(List<System.Xml.XmlElement> rows)
+    {
+        List<System.Xml.XmlElement> res = new List<System.Xml.XmlElement>();
+        if (rows.Count == 0) return res;
+        System.Xml.XmlElement header = rows[0];
+        Dictionary<string, List<System.Xml.XmlElement>> groups = new Dictionary<string, List<System.Xml.XmlElement>>();
+        foreach (string a in AreaOrder) groups[a] = new List<System.Xml.XmlElement>();
+        for (int i = 1; i < rows.Count; i++)
+        {
+            string tool = FirstCellText(rows[i]);
+            if (Regex.IsMatch(tool, @"^【.*】$")) continue;
+            groups[AreaOf(tool)].Add(rows[i]);
+        }
+        res.Add(header);
+        int n = 2;
+        foreach (string a in AreaOrder)
+        {
+            if (groups[a].Count == 0) continue;
+            System.Xml.XmlElement band = (System.Xml.XmlElement)header.CloneNode(true);
+            foreach (System.Xml.XmlNode c in band.ChildNodes)
+            {
+                System.Xml.XmlElement ce = c as System.Xml.XmlElement;
+                if (ce == null || ce.LocalName != "c") continue;
+                while (ce.HasChildNodes) ce.RemoveChild(ce.FirstChild);
+                if (ce.HasAttribute("t")) ce.RemoveAttribute("t");
+                if (ColOfRef(ce.GetAttribute("r")) == 1) SetInline(ce, "【" + a + "】");
+            }
+            Renumber(band, n++); res.Add(band);
+            foreach (System.Xml.XmlElement r in groups[a]) { Renumber(r, n++); res.Add(r); }
+        }
+        return res;
     }
 
     // 「book更新狀態」欄 (E) 填 Y;rows = 檔案裡的列號
@@ -3416,7 +3482,7 @@ class MainForm : Form
     Label lblPipe;
     const string NoChange = "(不變更)";
     const string DefaultSupply = "預排";   // 自動填寫分頁 Supply Status 的預設值
-    const string AppVersion = "B 2.01";     // 版本顯示 (視窗右上角),改版時修改這裡
+    const string AppVersion = "B 2.02";     // 版本顯示 (視窗右上角),改版時修改這裡
     TextBox tbToolQ, tbSupDate, tbSupTools;
     PdfDrawing pdf;                 // 匯入的單線圖
     List<string> pdfGases;          // 單線圖上的氣體 (GAS Name 只能選這些;null = 不限制)
@@ -4159,13 +4225,14 @@ class MainForm : Form
             sb.AppendLine("   (每個新列沿用原列的送氣狀態、送氣時間)");
         }
         else sb.AppendLine("1. 沒有需要展開的列。");
-        sb.AppendLine("2. 對到 Book 且 Book 已是供氣中的列,「book更新狀態」填 Y。");
+        sb.AppendLine("2. 依機台碼第六位分區 (A1 / A2 / A3 / A3-2) 並同樓層排在一起,每區最上方加一列「【區域】」橫列。");
+        sb.AppendLine("3. 對到 Book 且 Book 已是供氣中的列,「book更新狀態」填 Y。");
         sb.AppendLine();
         sb.AppendLine("會直接覆蓋原檔 (不留備份),確定?");
         if (MessageBox.Show(this, sb.ToString(), "更新已供氣機台", MessageBoxButtons.OKCancel, MessageBoxIcon.Question) != DialogResult.OK) { SetStatus(true, "已取消。"); return; }
         try
         {
-            if (plan.Count > 0) { f.SaveExpand(plan); f = SupplyFile.Load(f.Path); supplyFile = f; }
+            f.SaveExpand(plan); f = SupplyFile.Load(f.Path); supplyFile = f;       // 展開氣體 + 分區排序
             List<SupCmp> cmpL = BuildSupplyCompare(book, famU);
             Dictionary<int, bool> done = new Dictionary<int, bool>();         // 列號 → 是否全部氣體在 Book 都已供氣中
             foreach (SupCmp c in cmpL)
@@ -4179,7 +4246,7 @@ class MainForm : Form
             if (mark.Count > 0) { f.MarkBookUpdated(mark); }
             supplyFile = SupplyFile.Load(f.Path);
             RunSupplyCompare();
-            SetStatus(true, "已更新「" + f.FileName + "」:展開 " + plan.Count + " 列 (增加 " + added + " 列)、「book更新狀態」填 Y " + mark.Count + " 列。Book 沒有動。");
+            SetStatus(true, "已更新「" + f.FileName + "」:展開 " + plan.Count + " 列 (增加 " + added + " 列)、依區域/樓層重新排序、「book更新狀態」填 Y " + mark.Count + " 列。Book 沒有動。");
         }
         catch (System.IO.IOException ex) { SetStatus(false, "寫入失敗,檔案可能在 Excel 開著,請先關閉再試:" + ex.Message); }
     }
