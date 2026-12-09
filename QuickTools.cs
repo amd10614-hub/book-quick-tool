@@ -11,7 +11,7 @@ using System.Windows.Forms;
 [assembly: AssemblyTitle("Quick book")]
 [assembly: AssemblyProduct("Quick book")]
 [assembly: AssemblyDescription("Excel 輔助工具:VMB 點位的篩選、填寫與整理")]
-[assembly: AssemblyVersion("2.13.0.0")]
+[assembly: AssemblyVersion("2.14.0.0")]
 
 // ===== 以晚期繫結 (late binding) 控制執行中的 Excel,不需要安裝任何元件 =====
 static class Xl
@@ -1615,6 +1615,28 @@ class NoteBox : Control
             int bh = Math.Max(10, Height * Height / TextH());
             int by = (int)((Height - bh) * (scrollY / (float)max));
             using (SolidBrush b = new SolidBrush(Ui.Line)) e.Graphics.FillRectangle(b, Width - 3, by, 3, bh);
+        }
+    }
+}
+
+// 灰色提示列:{…} 括起來的字用綠色
+class RichHint : Control
+{
+    public RichHint() { SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true); Font = new Font("Microsoft JhengHei UI", 8.5f); TabStop = false; }
+    protected override void OnPaint(PaintEventArgs e)
+    {
+        e.Graphics.Clear(Ui.ParentBg(this));
+        int x = 0;
+        bool green = false;
+        foreach (string part in Regex.Split(Text, @"(\{|\})"))
+        {
+            if (part == "{") { green = true; continue; }
+            if (part == "}") { green = false; continue; }
+            if (part.Length == 0) continue;
+            TextFormatFlags fl = TextFormatFlags.NoPadding | TextFormatFlags.SingleLine | TextFormatFlags.Left | TextFormatFlags.VerticalCenter;
+            Size sz = TextRenderer.MeasureText(e.Graphics, part, Font, new Size(10000, Height), fl);
+            TextRenderer.DrawText(e.Graphics, part, Font, new Rectangle(x, 0, sz.Width + 2, Height), green ? Color.FromArgb(33, 115, 70) : Color.Gray, fl);
+            x += sz.Width;
         }
     }
 }
@@ -3494,7 +3516,7 @@ class MainForm : Form
     Label lblPipe;
     const string NoChange = "(不變更)";
     const string DefaultSupply = "預排";   // 自動填寫分頁 Supply Status 的預設值
-    const string AppVersion = "B 2.13";     // 版本顯示 (視窗右上角),改版時修改這裡
+    const string AppVersion = "B 2.14";     // 版本顯示 (視窗右上角),改版時修改這裡
     TextBox tbToolQ, tbSupDate, tbSupTools;
     PdfDrawing pdf;                 // 匯入的單線圖
     List<string> pdfGases;          // 單線圖上的氣體 (GAS Name 只能選這些;null = 不限制)
@@ -4034,9 +4056,14 @@ class MainForm : Form
         upd.Click += delegate { Run(UpdateSupplyFile); };
         Button rel = new RoundButton { Text = "重新載入已供氣.xlsx", Location = new Point(230, 440), Size = new Size(206, 34) };
         rel.Click += delegate { Run(ReloadSupply); };
-        Button pink = new RoundButton { Text = "預排 → 供氣中", Location = new Point(12, 482), Size = new Size(206, 34), Primary = true };
+        Button flt = new RoundButton { Text = "篩選供氣機台", Location = new Point(12, 482), Size = new Size(133, 34) };
+        flt.Click += delegate { Run(FilterSupplyTools); };
+        Button pink = new RoundButton { Text = "預排 → 供氣中", Location = new Point(157, 482), Size = new Size(133, 34), Primary = true };
         pink.Click += delegate { Run(SupplyToBook); };
-        p.Controls.Add(upd); p.Controls.Add(rel); p.Controls.Add(pink);
+        Button clr = new RoundButton { Text = "清除篩選", Location = new Point(302, 482), Size = new Size(133, 34) };
+        clr.Click += delegate { Run(ClearFilter); };
+        p.Controls.Add(upd); p.Controls.Add(rel); p.Controls.Add(flt); p.Controls.Add(pink); p.Controls.Add(clr);
+        p.Controls.Add(new RichHint { Location = new Point(12, 524), Size = new Size(424, 20), Text = "提醒: 請{打開}book檔  請{關閉}已供氣機台" });
     }
 
     // ---- 已供氣機台:讀檔 / 比對 / 更新 ----
@@ -4201,6 +4228,26 @@ class MainForm : Form
         int inFam = 0; foreach (string t in supplyFile.Tools()) if (ToolInFamily(t, fam)) inFam++;
         SetStatus(true, (fam.Length > 0 ? fam + " Book,只比對機台碼第六位為「" + FamLetters(fam) + "」的機台 " + inFam + " 台 (檔案共 " + supplyFile.Tools().Count + " 台)" : "無法由檔名判斷 A1A2 / A3 / A3-2,比對全部 " + supplyFile.Tools().Count + " 台") + ";Book 來源:" + (bookFile != null ? "拖入的 " + bookFile.FileName : "Excel" + (sd != null && sd.BookName.Length > 0 ? " (" + sd.BookName + ")" : ""))
             + "。可改成供氣中 " + set + " 列、補日期 " + dat + " 列、已是供氣中 " + ok + " 列、不改 " + skip + " 列、Book 沒有的機台 " + noBook + " 台。");
+    }
+
+    // 左:在 Excel 的 Book 篩選出「已供氣機台」檔案裡的機台 (只含符合這份 Book 種類的機台)
+    void FilterSupplyTools()
+    {
+        if (supplyFile == null) { SetStatus(false, "請先拖入已供氣機台 xlsx。"); return; }
+        SheetData sd; List<BookEnt> book = BookEntries(out sd, true);
+        if (bookFile != null && sd.BookName.Length > 0 && !string.Equals(sd.BookName, bookFile.FileName, StringComparison.OrdinalIgnoreCase))
+        { SetStatus(false, "Excel 目前的活頁簿是「" + sd.BookName + "」,和拖入的 Book「" + bookFile.FileName + "」不同。請在 Excel 切到拖入的那份 Book 再按一次。"); return; }
+        string fam = SupplyBookFamily(sd);
+        HashSet<string> want = new HashSet<string>();
+        foreach (string t in supplyFile.Tools()) if (ToolInFamily(t, fam)) want.Add(K(t));
+        List<string> vals = new List<string>(); HashSet<string> seen = new HashSet<string>(StringComparer.Ordinal);
+        foreach (BookEnt e in book) if (want.Contains(K(e.Tool)) && seen.Add(e.Tool)) vals.Add(e.Tool);
+        if (vals.Count == 0) { SetStatus(false, "Book 裡找不到已供氣機台檔內的機台" + (fam.Length > 0 ? " (只看機台碼第六位為「" + FamLetters(fam) + "」的機台)" : "") + "。"); return; }
+        int cT = sd.Need("Source /Tool Code");
+        List<KeyValuePair<int, string>> crit = new List<KeyValuePair<int, string>>();
+        crit.Add(new KeyValuePair<int, string>(cT, vals.Count == 1 ? "=" + vals[0] : string.Join("\u0001", vals.ToArray())));
+        ApplyAutoFilter(sd, crit);
+        SetStatus(true, "已在 Excel Book 篩選出已供氣機台檔內的 " + vals.Count + " 台機台" + (fam.Length > 0 ? " (" + fam + ",機台碼第六位「" + FamLetters(fam) + "」)" : "") + "。要看全部請按「清除篩選」。");
     }
 
     // 橘:依 Book 的 GAS Name,把已供氣機台檔裡「整台 (氣體空白)」與「其他氣體」展開成明確的氣體列 (覆蓋原檔)
