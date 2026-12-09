@@ -11,7 +11,7 @@ using System.Windows.Forms;
 [assembly: AssemblyTitle("Quick book")]
 [assembly: AssemblyProduct("Quick book")]
 [assembly: AssemblyDescription("Excel 輔助工具:VMB 點位的篩選、填寫與整理")]
-[assembly: AssemblyVersion("2.00.0.0")]
+[assembly: AssemblyVersion("2.01.0.0")]
 
 // ===== 以晚期繫結 (late binding) 控制執行中的 Excel,不需要安裝任何元件 =====
 static class Xl
@@ -3416,7 +3416,7 @@ class MainForm : Form
     Label lblPipe;
     const string NoChange = "(不變更)";
     const string DefaultSupply = "預排";   // 自動填寫分頁 Supply Status 的預設值
-    const string AppVersion = "B 2.00";     // 版本顯示 (視窗右上角),改版時修改這裡
+    const string AppVersion = "B 2.01";     // 版本顯示 (視窗右上角),改版時修改這裡
     TextBox tbToolQ, tbSupDate, tbSupTools;
     PdfDrawing pdf;                 // 匯入的單線圖
     List<string> pdfGases;          // 單線圖上的氣體 (GAS Name 只能選這些;null = 不限制)
@@ -3995,10 +3995,14 @@ class MainForm : Form
     }
 
     // Book 的 (機台, 氣體, 狀態, 供氣日期):優先讀 Excel 目前開著的 Book;沒有 Excel 就用拖入的 Book 檔 (只能比對、不能寫入)
-    List<BookEnt> BookEntries(out SheetData sdOut)
+    List<BookEnt> BookEntries(out SheetData sdOut) { return BookEntries(out sdOut, false); }
+
+    // needExcel = false:有拖入 Book 檔就用那份檔 (比對、更新已供氣機台用,不碰 Excel);needExcel = true:一定讀 Excel 目前開著的 Book (要寫入時用)
+    List<BookEnt> BookEntries(out SheetData sdOut, bool needExcel)
     {
         sdOut = null;
         List<BookEnt> l = new List<BookEnt>();
+        if (!needExcel && bookFile != null) return BookFileEntries();
         try
         {
             SheetData sd = SheetData.Load(null);
@@ -4018,7 +4022,13 @@ class MainForm : Form
             }
         }
         catch (Exception) { }
-        if (bookFile == null) throw new Exception("請先開啟 Excel 的 Book,或在上方拖入 Book xlsx。");
+        if (needExcel) throw new Exception("找不到 Excel 裡的 Book (需要標題列有 Source /Tool Code、GAS Name、Supply Status),請先用 Excel 開啟 Book。");
+        throw new Exception("請先拖入 Book xlsx,或用 Excel 開啟 Book。");
+    }
+
+    List<BookEnt> BookFileEntries()
+    {
+        List<BookEnt> l = new List<BookEnt>();
         foreach (BookRow br in bookFile.Rows)
         {
             if (br.Tool.Trim().Length == 0) continue;
@@ -4047,9 +4057,9 @@ class MainForm : Form
     }
     string SupplyBookFamily(SheetData sd)
     {
-        string n = sd != null && sd.BookName.Length > 0 ? sd.BookName : (bookFile != null ? bookFile.FileName : "");
+        string n = bookFile != null ? bookFile.FileName : (sd != null ? sd.BookName : "");
         string f = BookFamily(n);
-        if (f.Length == 0 && bookFile != null) f = BookFamily(bookFile.FileName);
+        if (f.Length == 0 && sd != null) f = BookFamily(sd.BookName);
         return f;
     }
 
@@ -4111,7 +4121,7 @@ class MainForm : Form
         }
         lvSup.EndUpdate();
         int inFam = 0; foreach (string t in supplyFile.Tools()) if (ToolInFamily(t, fam)) inFam++;
-        SetStatus(true, (fam.Length > 0 ? fam + " Book,只比對機台碼第六位為「" + FamLetters(fam) + "」的機台 " + inFam + " 台 (檔案共 " + supplyFile.Tools().Count + " 台)" : "無法由檔名判斷 A1A2 / A3 / A3-2,比對全部 " + supplyFile.Tools().Count + " 台") + ";Book 來源:" + (sd != null ? "Excel" + (sd.BookName.Length > 0 ? " (" + sd.BookName + ")" : "") : "拖入的檔案 (唯讀)")
+        SetStatus(true, (fam.Length > 0 ? fam + " Book,只比對機台碼第六位為「" + FamLetters(fam) + "」的機台 " + inFam + " 台 (檔案共 " + supplyFile.Tools().Count + " 台)" : "無法由檔名判斷 A1A2 / A3 / A3-2,比對全部 " + supplyFile.Tools().Count + " 台") + ";Book 來源:" + (bookFile != null ? "拖入的 " + bookFile.FileName : "Excel" + (sd != null && sd.BookName.Length > 0 ? " (" + sd.BookName + ")" : ""))
             + "。可改成供氣中 " + set + " 列、補日期 " + dat + " 列、已是供氣中 " + ok + " 列、不改 " + skip + " 列、Book 沒有的機台 " + noBook + " 台。");
     }
 
@@ -4119,9 +4129,9 @@ class MainForm : Form
     void UpdateSupplyFile()
     {
         if (supplyFile == null) { SetStatus(false, "請先拖入已供氣機台 xlsx。"); return; }
-        SheetData sd; List<BookEnt> book = BookEntries(out sd);
-        Dictionary<string, List<string>> bg = new Dictionary<string, List<string>>();
+        SheetData sd; List<BookEnt> book = BookEntries(out sd);       // 只讀 Book,不改 Book
         string famU = SupplyBookFamily(sd);
+        Dictionary<string, List<string>> bg = new Dictionary<string, List<string>>();
         foreach (BookEnt e in book)
         {
             if (e.Gas.Length == 0 || !ToolInFamily(e.Tool, famU)) continue;
@@ -4130,34 +4140,57 @@ class MainForm : Form
             if (!l.Contains(e.Gas)) l.Add(e.Gas);
         }
         SupplyFile f = SupplyFile.Load(supplyFile.Path);      // 重新讀,避免用到舊內容
+        supplyFile = f;
         List<SupExpand> plan = f.PlanExpand(bg);
-        if (plan.Count == 0) { SetStatus(true, "沒有需要更新的列:已供氣機台檔裡「整台」或「其他氣體」的機台,在 Book 都找不到,或氣體都已明確列出。"); return; }
         int added = 0; foreach (SupExpand e in plan) added += e.Gases.Count - 1;
+        // 比對 Book 後,「book更新狀態」填 Y:該列對到的氣體在 Book 都已是供氣中 (展開後的列號會變,所以展開存檔後再比對一次)
         StringBuilder sb = new StringBuilder();
-        sb.AppendLine("依 Book 的 GAS Name,展開 " + plan.Count + " 列 (共增加 " + added + " 列):");
+        sb.AppendLine("只會修改已供氣機台檔「" + f.FileName + "」,不會動 Book。");
         sb.AppendLine();
-        int shown = 0;
-        foreach (SupExpand e in plan)
+        if (plan.Count > 0)
         {
-            if (shown++ >= 14) { sb.AppendLine("…還有 " + (plan.Count - 14) + " 筆"); break; }
-            sb.AppendLine(e.Row.Tool + "「" + (e.Row.Gas.Length > 0 ? e.Row.Gas : "(空白=整台)") + "」→ " + string.Join("、", e.Gases.ToArray()));
+            sb.AppendLine("1. 依 Book 的 GAS Name,展開 " + plan.Count + " 列 (共增加 " + added + " 列):");
+            int shown = 0;
+            foreach (SupExpand e in plan)
+            {
+                if (shown++ >= 10) { sb.AppendLine("   …還有 " + (plan.Count - 10) + " 筆"); break; }
+                sb.AppendLine("   " + e.Row.Tool + "「" + (e.Row.Gas.Length > 0 ? e.Row.Gas : "(空白=整台)") + "」→ " + string.Join("、", e.Gases.ToArray()));
+            }
+            sb.AppendLine("   (每個新列沿用原列的送氣狀態、送氣時間)");
         }
+        else sb.AppendLine("1. 沒有需要展開的列。");
+        sb.AppendLine("2. 對到 Book 且 Book 已是供氣中的列,「book更新狀態」填 Y。");
         sb.AppendLine();
-        sb.AppendLine("每個新列沿用原列的送氣狀態、送氣時間。\n會直接覆蓋「" + f.FileName + "」(不留備份),確定?");
-        if (MessageBox.Show(this, sb.ToString().Replace("\\n", "\n"), "更新已供氣機台", MessageBoxButtons.OKCancel, MessageBoxIcon.Question) != DialogResult.OK) { SetStatus(true, "已取消。"); return; }
-        try { f.SaveExpand(plan); }
-        catch (System.IO.IOException ex) { SetStatus(false, "寫入失敗,檔案可能在 Excel 開著,請先關閉再試:" + ex.Message); return; }
-        supplyFile = SupplyFile.Load(f.Path);
-        RunSupplyCompare();
-        SetStatus(true, "已更新「" + f.FileName + "」:展開 " + plan.Count + " 列,增加 " + added + " 列。");
+        sb.AppendLine("會直接覆蓋原檔 (不留備份),確定?");
+        if (MessageBox.Show(this, sb.ToString(), "更新已供氣機台", MessageBoxButtons.OKCancel, MessageBoxIcon.Question) != DialogResult.OK) { SetStatus(true, "已取消。"); return; }
+        try
+        {
+            if (plan.Count > 0) { f.SaveExpand(plan); f = SupplyFile.Load(f.Path); supplyFile = f; }
+            List<SupCmp> cmpL = BuildSupplyCompare(book, famU);
+            Dictionary<int, bool> done = new Dictionary<int, bool>();         // 列號 → 是否全部氣體在 Book 都已供氣中
+            foreach (SupCmp c in cmpL)
+            {
+                if (c.S == null || c.B == null || !c.S.Status.Equals("Y", StringComparison.OrdinalIgnoreCase)) continue;
+                bool isDone = c.Kind == "ok" || c.Kind == "date";
+                bool cur; done[c.S.Row] = done.TryGetValue(c.S.Row, out cur) ? (cur && isDone) : isDone;
+            }
+            List<int> mark = new List<int>();
+            foreach (KeyValuePair<int, bool> kv in done) if (kv.Value) mark.Add(kv.Key);
+            if (mark.Count > 0) { f.MarkBookUpdated(mark); }
+            supplyFile = SupplyFile.Load(f.Path);
+            RunSupplyCompare();
+            SetStatus(true, "已更新「" + f.FileName + "」:展開 " + plan.Count + " 列 (增加 " + added + " 列)、「book更新狀態」填 Y " + mark.Count + " 列。Book 沒有動。");
+        }
+        catch (System.IO.IOException ex) { SetStatus(false, "寫入失敗,檔案可能在 Excel 開著,請先關閉再試:" + ex.Message); }
     }
 
     // 粉:依已供氣機台,把 Book 的 Supply Status 預排 → 供氣中,並填入供氣日期
     void SupplyToBook()
     {
         if (supplyFile == null) { SetStatus(false, "請先拖入已供氣機台 xlsx。"); return; }
-        SheetData sd; List<BookEnt> book = BookEntries(out sd);
-        if (sd == null) { SetStatus(false, "要寫入 Book,請先用 Excel 開啟 Book (目前只讀到拖入的檔案)。"); return; }
+        SheetData sd; List<BookEnt> book = BookEntries(out sd, true);      // 寫入一定用 Excel 目前開著的 Book
+        if (bookFile != null && sd.BookName.Length > 0 && !string.Equals(sd.BookName, bookFile.FileName, StringComparison.OrdinalIgnoreCase))
+        { SetStatus(false, "Excel 目前的活頁簿是「" + sd.BookName + "」,和拖入的 Book「" + bookFile.FileName + "」不同,沒有寫入。請在 Excel 切到拖入的那份 Book 再按一次。"); return; }
         List<SupCmp> cmpL = BuildSupplyCompare(book, SupplyBookFamily(sd));
         List<SupCmp> todo = new List<SupCmp>();
         int set = 0, dat = 0;
@@ -4180,17 +4213,8 @@ class MainForm : Form
             if (c.Kind == "set") WriteText(cells, c.B.Row, cSup, "供氣中");
             if (hasDate && c.Date.HasValue) WriteText(cells, c.B.Row, cDate, c.Date.Value.ToString("yyyy/MM/dd"));
         }
-        // 比對並更新 Book 後,已供氣機台檔裡對應列的「book更新狀態」填 Y
-        List<int> mark = new List<int>();
-        foreach (SupCmp c in cmpL) if (c.S != null && (c.Kind == "set" || c.Kind == "date" || c.Kind == "ok") && !mark.Contains(c.S.Row)) mark.Add(c.S.Row);
-        string markMsg = "";
-        if (mark.Count > 0)
-        {
-            try { supplyFile.MarkBookUpdated(mark); supplyFile = SupplyFile.Load(supplyFile.Path); markMsg = ";已供氣機台檔「book更新狀態」填 Y " + mark.Count + " 列"; }
-            catch (System.IO.IOException ex) { markMsg = ";但「" + supplyFile.FileName + "」寫不進去 (可能在 Excel 開著):" + ex.Message; }
-        }
         RunSupplyCompare();
-        SetStatus(true, "已改 Excel Book:" + set + " 列 Supply Status 預排 → 供氣中" + (hasDate ? ",供氣日期已填入" : "") + (dat > 0 ? ",補日期 " + dat + " 列" : "") + markMsg + "。");
+        SetStatus(true, "已改 Excel Book:" + set + " 列 Supply Status 預排 → 供氣中" + (hasDate ? ",供氣日期已填入" : "") + (dat > 0 ? ",補日期 " + dat + " 列" : "") + "。已供氣機台檔沒有動 (要填「book更新狀態」請按「更新已供氣機台」)。");
     }
 
     static string Info(RowItem r)
