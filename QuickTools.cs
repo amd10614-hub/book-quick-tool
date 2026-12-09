@@ -11,7 +11,7 @@ using System.Windows.Forms;
 [assembly: AssemblyTitle("Quick book")]
 [assembly: AssemblyProduct("Quick book")]
 [assembly: AssemblyDescription("Excel 輔助工具:VMB 點位的篩選、填寫與整理")]
-[assembly: AssemblyVersion("2.11.0.0")]
+[assembly: AssemblyVersion("2.12.0.0")]
 
 // ===== 以晚期繫結 (late binding) 控制執行中的 Excel,不需要安裝任何元件 =====
 static class Xl
@@ -3494,7 +3494,7 @@ class MainForm : Form
     Label lblPipe;
     const string NoChange = "(不變更)";
     const string DefaultSupply = "預排";   // 自動填寫分頁 Supply Status 的預設值
-    const string AppVersion = "B 2.11";     // 版本顯示 (視窗右上角),改版時修改這裡
+    const string AppVersion = "B 2.12";     // 版本顯示 (視窗右上角),改版時修改這裡
     TextBox tbToolQ, tbSupDate, tbSupTools;
     PdfDrawing pdf;                 // 匯入的單線圖
     List<string> pdfGases;          // 單線圖上的氣體 (GAS Name 只能選這些;null = 不限制)
@@ -4295,7 +4295,7 @@ class MainForm : Form
         sb.AppendLine();
         int shown = 0;
         foreach (SupCmp c in todo) { if (shown++ >= 10) { sb.AppendLine("…還有 " + (todo.Count - 10) + " 列"); break; } sb.AppendLine(c.Tool + " " + c.Gas + "  " + c.Action); }
-        sb.AppendLine(); sb.AppendLine("此動作無法復原,建議先備份。是否繼續?");
+        sb.AppendLine(); sb.AppendLine("同時會把已供氣機台檔「" + supplyFile.FileName + "」中有日期的對應列,「book更新狀態」填 Y。"); sb.AppendLine("此動作無法復原,建議先備份。是否繼續?");
         if (MessageBox.Show(this, sb.ToString(), "預排 → 供氣中", MessageBoxButtons.YesNo, MessageBoxIcon.Warning) != DialogResult.Yes) { SetStatus(false, "已取消。"); return; }
         object cells = Xl.Get(sd.Ws, "Cells");
         foreach (SupCmp c in todo)
@@ -4303,8 +4303,17 @@ class MainForm : Form
             if (c.Kind == "set") WriteText(cells, c.B.Row, cSup, "供氣中");
             if (hasDate && c.Date.HasValue) WriteText(cells, c.B.Row, cDate, c.Date.Value.ToString("yyyy/MM/dd"));
         }
+        // 已供氣機台檔裡有日期的對應列,「book更新狀態」填 Y (和 Book 同時更新)
+        List<int> mark = new List<int>();
+        foreach (SupCmp c in cmpL) if (c.S != null && c.S.Date.HasValue && (c.Kind == "set" || c.Kind == "date" || c.Kind == "ok") && !mark.Contains(c.S.Row)) mark.Add(c.S.Row);
+        string markMsg = "";
+        if (mark.Count > 0)
+        {
+            try { supplyFile.MarkBookUpdated(mark); supplyFile = SupplyFile.Load(supplyFile.Path); markMsg = ";已供氣機台檔「book更新狀態」填 Y " + mark.Count + " 列"; }
+            catch (System.IO.IOException ex) { markMsg = ";但「" + supplyFile.FileName + "」寫不進去 (可能在 Excel 開著,關閉後再按一次):" + ex.Message; }
+        }
         RunSupplyCompare();
-        SetStatus(true, "已改 Excel Book:" + set + " 列 Supply Status 預排 → 供氣中" + (hasDate ? ",供氣日期已填入" : "") + (dat > 0 ? ",補日期 " + dat + " 列" : "") + "。已供氣機台檔沒有動 (要填「book更新狀態」請按「更新已供氣機台」)。");
+        SetStatus(true, "已改 Excel Book:" + set + " 列 Supply Status 預排 → 供氣中" + (hasDate ? ",供氣日期已填入" : "") + (dat > 0 ? ",補日期 " + dat + " 列" : "") + markMsg + "。");
     }
 
     static string Info(RowItem r)
