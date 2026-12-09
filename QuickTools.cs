@@ -11,7 +11,7 @@ using System.Windows.Forms;
 [assembly: AssemblyTitle("Quick book")]
 [assembly: AssemblyProduct("Quick book")]
 [assembly: AssemblyDescription("Excel 輔助工具:VMB 點位的篩選、填寫與整理")]
-[assembly: AssemblyVersion("2.22.0.0")]
+[assembly: AssemblyVersion("2.23.0.0")]
 
 // ===== 以晚期繫結 (late binding) 控制執行中的 Excel,不需要安裝任何元件 =====
 static class Xl
@@ -1732,7 +1732,14 @@ class RoundCombo : ComboBox
         SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, own);
     }
     protected override void OnDropDownStyleChanged(EventArgs e) { base.OnDropDownStyleChanged(e); ApplyPaintStyle(); }
-    protected override void OnHandleCreated(EventArgs e) { ApplyPaintStyle(); base.OnHandleCreated(e); }
+    [System.Runtime.InteropServices.DllImport("uxtheme.dll", CharSet = System.Runtime.InteropServices.CharSet.Unicode)]
+    static extern int SetWindowTheme(IntPtr hWnd, string appName, string idList);
+    protected override void OnHandleCreated(EventArgs e)
+    {
+        ApplyPaintStyle(); base.OnHandleCreated(e);
+        // 可輸入的下拉:關掉 Windows 主題繪製,滑鼠移過去就不會有原生的「反白」重畫 (那就是閃爍的來源);外觀由下面的 Overlay 畫成圓角樣式
+        if (DropDownStyle != ComboBoxStyle.DropDownList) { try { SetWindowTheme(Handle, "", ""); } catch (Exception) { } }
+    }
     protected override void WndProc(ref Message m)
     {
         base.WndProc(ref m);
@@ -3745,7 +3752,7 @@ class MainForm : Form
     Label lblPipe;
     const string NoChange = "(不變更)";
     const string DefaultSupply = "預排";   // 自動填寫分頁 Supply Status 的預設值
-    const string AppVersion = "B 2.22";     // 版本顯示 (視窗右上角),改版時修改這裡
+    const string AppVersion = "B 2.23";     // 版本顯示 (視窗右上角),改版時修改這裡
     TextBox tbToolQ, tbSupDate, tbSupTools;
     PdfDrawing pdf;                 // 匯入的單線圖
     List<string> pdfGases;          // 單線圖上的氣體 (GAS Name 只能選這些;null = 不限制)
