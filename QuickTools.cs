@@ -11,7 +11,7 @@ using System.Windows.Forms;
 [assembly: AssemblyTitle("Quick book")]
 [assembly: AssemblyProduct("Quick book")]
 [assembly: AssemblyDescription("Excel 輔助工具:VMB 點位的篩選、填寫與整理")]
-[assembly: AssemblyVersion("2.16.0.0")]
+[assembly: AssemblyVersion("2.17.0.0")]
 
 // ===== 以晚期繫結 (late binding) 控制執行中的 Excel,不需要安裝任何元件 =====
 static class Xl
@@ -3630,7 +3630,7 @@ class MainForm : Form
     Label lblPipe;
     const string NoChange = "(不變更)";
     const string DefaultSupply = "預排";   // 自動填寫分頁 Supply Status 的預設值
-    const string AppVersion = "B 2.16";     // 版本顯示 (視窗右上角),改版時修改這裡
+    const string AppVersion = "B 2.17";     // 版本顯示 (視窗右上角),改版時修改這裡
     TextBox tbToolQ, tbSupDate, tbSupTools;
     PdfDrawing pdf;                 // 匯入的單線圖
     List<string> pdfGases;          // 單線圖上的氣體 (GAS Name 只能選這些;null = 不限制)
@@ -4165,25 +4165,25 @@ class MainForm : Form
         supplyCard.Click += delegate { Run(delegate { ImportSupply(null); }); };
         p.Controls.Add(supplyCard);
 
-        lvSup = new ListView { Location = new Point(12, 298), Size = new Size(424, 178), View = View.Details, FullRowSelect = true, HideSelection = false, Font = small };
+        lvSup = new ListView { Location = new Point(12, 298), Size = new Size(424, 140), View = View.Details, FullRowSelect = true, HideSelection = false, Font = small };
         lvSup.Columns.Add("機台", 84); lvSup.Columns.Add("氣體", 82); lvSup.Columns.Add("已供氣", 74); lvSup.Columns.Add("Book 狀態", 70); lvSup.Columns.Add("動作", 96);
         p.Controls.Add(lvSup);
 
-        Button upd = new RoundButton { Text = "更新已供氣機台", Location = new Point(12, 484), Size = new Size(206, 34) };
+        Button upd = new RoundButton { Text = "更新已供氣機台", Location = new Point(12, 446), Size = new Size(206, 34) };
         upd.Click += delegate { Run(UpdateSupplyFile); };
-        Button rel = new RoundButton { Text = "重新載入已供氣.xlsx", Location = new Point(230, 484), Size = new Size(206, 34) };
+        Button rel = new RoundButton { Text = "重新載入已供氣.xlsx", Location = new Point(230, 446), Size = new Size(206, 34) };
         rel.Click += delegate { Run(ReloadSupply); };
-        Button flt = new RoundButton { Text = "篩選供氣機台", Location = new Point(12, 526), Size = new Size(100, 34) };
+        Button flt = new RoundButton { Text = "篩選供氣機台", Location = new Point(12, 488), Size = new Size(100, 34) };
         flt.Click += delegate { Run(FilterSupplyTools); };
-        Button pink = new RoundButton { Text = "預排 → 供氣中", Location = new Point(120, 526), Size = new Size(100, 34), Primary = true };
+        Button pink = new RoundButton { Text = "預排 → 供氣中", Location = new Point(120, 488), Size = new Size(100, 34), Primary = true };
         pink.Click += delegate { Run(SupplyToBook); };
-        Button clr = new RoundButton { Text = "清除篩選", Location = new Point(228, 526), Size = new Size(100, 34) };
+        Button clr = new RoundButton { Text = "清除篩選", Location = new Point(228, 488), Size = new Size(100, 34) };
         clr.Click += delegate { Run(ClearFilter); };
-        Button img2 = new RoundButton { Text = "輸出圖片", Location = new Point(336, 526), Size = new Size(100, 34) };
+        Button img2 = new RoundButton { Text = "輸出圖片", Location = new Point(336, 488), Size = new Size(100, 34) };
         img2.Click += delegate { Run(delegate { ExportBookPicture("supply"); }); };
         p.Controls.Add(img2);
         p.Controls.Add(upd); p.Controls.Add(rel); p.Controls.Add(flt); p.Controls.Add(pink); p.Controls.Add(clr);
-        p.Controls.Add(new RichHint { Location = new Point(12, 568), Size = new Size(424, 20), Text = "提醒: 請{打開}book檔  請{關閉}已供氣機台" });
+        p.Controls.Add(new RichHint { Location = new Point(12, 530), Size = new Size(424, 20), Text = "提醒: 請{打開}book檔  請{關閉}已供氣機台" });
     }
 
     // ---- 已供氣機台:讀檔 / 比對 / 更新 ----
