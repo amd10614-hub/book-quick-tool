@@ -11,7 +11,7 @@ using System.Windows.Forms;
 [assembly: AssemblyTitle("Quick book")]
 [assembly: AssemblyProduct("Quick book")]
 [assembly: AssemblyDescription("Excel 輔助工具:VMB 點位的篩選、填寫與整理")]
-[assembly: AssemblyVersion("1.96.0.0")]
+[assembly: AssemblyVersion("1.97.0.0")]
 
 // ===== 以晚期繫結 (late binding) 控制執行中的 Excel,不需要安裝任何元件 =====
 static class Xl
@@ -3148,7 +3148,7 @@ class MainForm : Form
     Label lblPipe;
     const string NoChange = "(不變更)";
     const string DefaultSupply = "預排";   // 自動填寫分頁 Supply Status 的預設值
-    const string AppVersion = "B 1.96";     // 版本顯示 (視窗右上角),改版時修改這裡
+    const string AppVersion = "B 1.97";     // 版本顯示 (視窗右上角),改版時修改這裡
     TextBox tbToolQ, tbSupDate, tbSupTools;
     PdfDrawing pdf;                 // 匯入的單線圖
     List<string> pdfGases;          // 單線圖上的氣體 (GAS Name 只能選這些;null = 不限制)
@@ -3521,11 +3521,11 @@ class MainForm : Form
         }
 
         // Supply Status 下拉選單 (可選現有狀態,也可直接輸入)
-        p.Controls.Add(L("Supply Status (選擇要填入的狀態)", 12, 304));
+        p.Controls.Add(L("Supply Status (固定寫入)", 12, 304));
         cbSupply = new RoundCombo { Location = new Point(12, 324), Size = new Size(112, 28), DropDownStyle = ComboBoxStyle.DropDown };
-        cbSupply.Items.Add(NoChange);
         cbSupply.Items.Add(DefaultSupply);
         cbSupply.Text = DefaultSupply;
+        cbSupply.Enabled = false;      // 像「排點廠商」一樣固定寫入「預排」
         p.Controls.Add(cbSupply);
 
         chkPipe = new RoundCheck { Text = "自動填入管線長度 (差值 + 12~16,取 4 的倍數)", Checked = true, Location = new Point(12, 358), AutoSize = true };
@@ -3557,6 +3557,9 @@ class MainForm : Form
         Button clearBtn = new RoundButton { Text = "清除填寫", Location = new Point(194, 322), Size = new Size(76, 32) };
         clearBtn.Click += delegate { Run(ClearFill); };
         p.Controls.Add(clearBtn);
+        Button clearFilterBtn = new RoundButton { Text = "清除篩選", Location = new Point(274, 322), Size = new Size(76, 32) };
+        clearFilterBtn.Click += delegate { Run(ClearFilter); };
+        p.Controls.Add(clearFilterBtn);
 
         p.Controls.Add(new Label
         {
@@ -3602,6 +3605,7 @@ class MainForm : Form
 
     void PopulateSupply(SheetData sd)
     {
+        if (cbSupply != null) { cbSupply.Text = DefaultSupply; return; }     // Supply Status 固定寫入「預排」,不用再讀選單
         string prev = cbSupply.Text;
         int col = sd.Need("Supply Status");
         List<string> list = new List<string>();
@@ -3652,11 +3656,11 @@ class MainForm : Form
         p.Controls.Add(new Label
         {
             Text = "會移動的欄位:DEPT、Source /Tool Code、Tool Chamber、機台柱位、Tool Pressure、Tool Max Flow、EQ(K)、承商排點日期、排點廠商、Supply Status、管線長度、ODD Date。",
-            Location = new Point(12, 222), Size = new Size(378, 64), ForeColor = Color.DimGray, Font = new Font("Microsoft JhengHei UI", 9f)
+            Location = new Point(12, 268), Size = new Size(378, 64), ForeColor = Color.DimGray, Font = new Font("Microsoft JhengHei UI", 9f)
         });
 
-        Button go = new RoundButton { Text = "執行移動", Location = new Point(12, 296), Size = new Size(184, 38) };
-        Button reload = new RoundButton { Text = "重新讀取清單", Location = new Point(206, 296), Size = new Size(184, 38) };
+        Button go = new RoundButton { Text = "執行移動", Location = new Point(12, 222), Size = new Size(184, 38) };
+        Button reload = new RoundButton { Text = "重新讀取清單", Location = new Point(206, 222), Size = new Size(184, 38) };
         go.Click += delegate { Run(RunMove); };
         reload.Click += delegate { Run(LoadUpdateRows); };
         p.Controls.Add(go); p.Controls.Add(reload);
@@ -4610,15 +4614,15 @@ class MainForm : Form
         lvForm.Columns.Add("Take_Off_No", 112); lvForm.Columns.Add("壓力/流量", 81);
         lvForm.SelectedIndexChanged += delegate { ShowFormDetail(); };
         p.Controls.Add(lvForm);
-        lblFormInfo = new NoteBox { Location = new Point(12, 198), Size = new Size(424, 34) };       // 檔案說明 2 行,多的用滾輪看
+        lblFormInfo = new NoteBox { Location = new Point(12, 244), Size = new Size(424, 34) };       // 檔案說明 2 行,多的用滾輪看
         p.Controls.Add(lblFormInfo);
-        lblFormDetail = new NoteBox { Location = new Point(12, 234), Size = new Size(424, 34) };     // 填入狀態說明 2 行
+        lblFormDetail = new NoteBox { Location = new Point(12, 280), Size = new Size(424, 34) };     // 填入狀態說明 2 行
         p.Controls.Add(lblFormDetail);
-        Button wr = new RoundButton { Text = "寫入表單", Location = new Point(12, 274), Size = new Size(130, 34) };
+        Button wr = new RoundButton { Text = "寫入表單", Location = new Point(12, 198), Size = new Size(130, 34) };
         wr.Click += delegate { Run(WriteFormToExcel); };
-        Button re = new RoundButton { Text = "重新比對", Location = new Point(150, 274), Size = new Size(110, 34) };
+        Button re = new RoundButton { Text = "重新比對", Location = new Point(150, 198), Size = new Size(110, 34) };
         re.Click += delegate { Run(RunFormCompare); };
-        Button cl = new RoundButton { Text = "全部清除", Location = new Point(268, 274), Size = new Size(110, 34) };
+        Button cl = new RoundButton { Text = "全部清除", Location = new Point(268, 198), Size = new Size(110, 34) };
         cl.Click += delegate
         {
             form = null; bookFile = null; usageFile = null; cmp.Clear(); lvForm.Items.Clear();
@@ -4644,7 +4648,7 @@ class MainForm : Form
         p.Controls.Add(new Label { Text = "排點日期", Location = new Point(218, 432), Size = new Size(60, 22), ForeColor = Color.DimGray, Font = small, TextAlign = ContentAlignment.MiddleLeft });
         tbUDate = new TextBox { Location = new Point(280, 430), Size = new Size(156, 24) };
         p.Controls.Add(tbUDate);
-        Button wu = new RoundButton { Text = "寫入使用率", Location = new Point(12, 466), Size = new Size(130, 34) };
+        Button wu = new RoundButton { Text = "寫入使用率", Location = new Point(12, 466), Size = new Size(130, 34), Primary = true };
         wu.Click += delegate { Run(WriteUsage); };
         p.Controls.Add(wu);
         lblUsage = new NoteBox { Location = new Point(12, 508), Size = new Size(424, 34) };          // 使用率填入狀態說明 2 行
