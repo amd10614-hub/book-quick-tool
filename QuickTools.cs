@@ -11,7 +11,7 @@ using System.Windows.Forms;
 [assembly: AssemblyTitle("Quick book")]
 [assembly: AssemblyProduct("Quick book")]
 [assembly: AssemblyDescription("Excel 輔助工具:VMB 點位的篩選、填寫與整理")]
-[assembly: AssemblyVersion("2.20.0.0")]
+[assembly: AssemblyVersion("2.21.0.0")]
 
 // ===== 以晚期繫結 (late binding) 控制執行中的 Excel,不需要安裝任何元件 =====
 static class Xl
@@ -1720,14 +1720,41 @@ class RoundCombo : ComboBox
     public RoundCombo()
     {
         FlatStyle = FlatStyle.Standard;
+        SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
         GotFocus += delegate { Invalidate(); };
         LostFocus += delegate { Invalidate(); };
+        MouseEnter += delegate { Invalidate(); };
+        MouseLeave += delegate { Invalidate(); };
     }
-    protected override void WndProc(ref Message m)
+    protected override void OnPaint(PaintEventArgs e)
     {
-        base.WndProc(ref m);
-        if (m.Msg == 0x000F || m.Msg == 0x0014) { try { Overlay(); } catch (Exception) { } }
+        // 整個控制項自己畫在緩衝區再一次貼上,滑鼠移過去時不會閃爍
+        Graphics g = e.Graphics;
+        Color back = Enabled ? Color.White : Ui.Inset;
+        g.Clear(Ui.ParentBg(this));
+        g.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
+        Rectangle r = new Rectangle(0, 0, Width - 1, Height - 1);
+        using (System.Drawing.Drawing2D.GraphicsPath p = Ui.Round(r, 5))
+        {
+            using (SolidBrush bb = new SolidBrush(back)) g.FillPath(bb, p);
+            using (Pen pen = new Pen(Focused || DroppedDown ? Ui.Teal : Ui.Line)) g.DrawPath(pen, p);
+        }
+        int bw = SystemInformation.VerticalScrollBarWidth;
+        string txt = SelectedItem != null ? GetItemText(SelectedItem) : Text;
+        g.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.Default;
+        if (DropDownStyle == ComboBoxStyle.DropDownList) TextRenderer.DrawText(g, txt ?? "", Font, new Rectangle(7, 1, Math.Max(1, Width - bw - 12), Height - 2), Enabled ? Ui.Txt : Ui.Muted,
+            TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPadding | TextFormatFlags.EndEllipsis);
+        g.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
+        int cx = Width - bw / 2 - 3, cy = Height / 2;
+        using (Pen ap = new Pen(Enabled ? Ui.Muted : Ui.Line, 1.6f))
+        {
+            ap.StartCap = System.Drawing.Drawing2D.LineCap.Round; ap.EndCap = System.Drawing.Drawing2D.LineCap.Round;
+            g.DrawLines(ap, new Point[] { new Point(cx - 4, cy - 2), new Point(cx, cy + 2), new Point(cx + 4, cy - 2) });
+        }
     }
+    protected override void OnSelectedIndexChanged(EventArgs e) { base.OnSelectedIndexChanged(e); Invalidate(); }
+    protected override void OnTextChanged(EventArgs e) { base.OnTextChanged(e); Invalidate(); }
+    protected override void OnEnabledChanged(EventArgs e) { base.OnEnabledChanged(e); Invalidate(); }
     void Overlay()
     {
         if (Width < 30 || Height < 14) return;
@@ -3705,7 +3732,7 @@ class MainForm : Form
     Label lblPipe;
     const string NoChange = "(不變更)";
     const string DefaultSupply = "預排";   // 自動填寫分頁 Supply Status 的預設值
-    const string AppVersion = "B 2.20";     // 版本顯示 (視窗右上角),改版時修改這裡
+    const string AppVersion = "B 2.21";     // 版本顯示 (視窗右上角),改版時修改這裡
     TextBox tbToolQ, tbSupDate, tbSupTools;
     PdfDrawing pdf;                 // 匯入的單線圖
     List<string> pdfGases;          // 單線圖上的氣體 (GAS Name 只能選這些;null = 不限制)
