@@ -11,7 +11,7 @@ using System.Windows.Forms;
 [assembly: AssemblyTitle("Quick book")]
 [assembly: AssemblyProduct("Quick book")]
 [assembly: AssemblyDescription("Excel 輔助工具:VMB 點位的篩選、填寫與整理")]
-[assembly: AssemblyVersion("2.19.0.0")]
+[assembly: AssemblyVersion("2.20.0.0")]
 
 // ===== 以晚期繫結 (late binding) 控制執行中的 Excel,不需要安裝任何元件 =====
 static class Xl
@@ -3117,11 +3117,77 @@ class UsageFile
     }
 
     // ---- 把變更說明裡這台機台的列 (Date ~ Description) 畫成圖片 ----
-    List<Color?> FillTable()
+    class XfStyle { public Color? Fill, FontColor; public bool Bold; }
+
+    static readonly string[] IdxPal = { "000000","FFFFFF","FF0000","00FF00","0000FF","FFFF00","FF00FF","00FFFF","000000","FFFFFF","FF0000","00FF00","0000FF","FFFF00","FF00FF","00FFFF","800000","008000","000080","808000","800080","008080","C0C0C0","808080","9999FF","993366","FFFFCC","CCFFFF","660066","FF8080","0066CC","CCCCFF","000080","FF00FF","FFFF00","00FFFF","800080","800000","008080","0000FF","00CCFF","CCFFFF","CCFFCC","FFFF99","99CCFF","FF99CC","CC99FF","FFCC99","3366FF","33CCCC","99CC00","FFCC00","FF9900","FF6600","666699","969696","003366","339966","003300","333300","993300","993366","333399","333333" };
+
+    static Color Tint(Color c, double tint)
     {
-        List<Color?> fills = new List<Color?>(), xfFill = new List<Color?>();
-        if (!z.ContainsKey("xl/styles.xml")) return xfFill;
+        if (Math.Abs(tint) < 0.0001) return c;
+        double r = c.R / 255.0, g = c.G / 255.0, b = c.B / 255.0;
+        double mx = Math.Max(r, Math.Max(g, b)), mn = Math.Min(r, Math.Min(g, b)), l = (mx + mn) / 2, h = 0, sat = 0;
+        if (mx != mn)
+        {
+            double dd = mx - mn; sat = l > 0.5 ? dd / (2 - mx - mn) : dd / (mx + mn);
+            if (mx == r) h = (g - b) / dd + (g < b ? 6 : 0); else if (mx == g) h = (b - r) / dd + 2; else h = (r - g) / dd + 4;
+            h /= 6;
+        }
+        l = tint < 0 ? l * (1 + tint) : l * (1 - tint) + tint;
+        l = Math.Max(0, Math.Min(1, l));
+        Func<double, double, double, double> hue = delegate (double p1, double q1, double t)
+        {
+            if (t < 0) t += 1; if (t > 1) t -= 1;
+            if (t < 1.0 / 6) return p1 + (q1 - p1) * 6 * t; if (t < 0.5) return q1; if (t < 2.0 / 3) return p1 + (q1 - p1) * (2.0 / 3 - t) * 6; return p1;
+        };
+        double rr, gg, bb;
+        if (sat == 0) { rr = gg = bb = l; }
+        else { double q = l < 0.5 ? l * (1 + sat) : l + sat - l * sat, p0 = 2 * l - q; rr = hue(p0, q, h + 1.0 / 3); gg = hue(p0, q, h); bb = hue(p0, q, h - 1.0 / 3); }
+        return Color.FromArgb((int)Math.Round(rr * 255), (int)Math.Round(gg * 255), (int)Math.Round(bb * 255));
+    }
+
+    Color[] ThemeColors()
+    {
+        Color[] th = new Color[12];
+        string[] dflt = { "FFFFFF", "000000", "E7E6E6", "44546A", "5B9BD5", "ED7D31", "A5A5A5", "FFC000", "4472C4", "70AD47", "0563C1", "954F72" };
+        for (int i = 0; i < 12; i++) th[i] = ColorTranslator.FromHtml("#" + dflt[i]);
+        string tp = null; foreach (string k in z.Keys) if (k.StartsWith("xl/theme/theme", StringComparison.OrdinalIgnoreCase)) { tp = k; break; }
+        if (tp == null) return th;
+        string[] order = { "lt1", "dk1", "lt2", "dk2", "accent1", "accent2", "accent3", "accent4", "accent5", "accent6", "hlink", "folHlink" };
+        System.Xml.XmlDocument d = SgForm.Xml(z[tp]);
+        foreach (System.Xml.XmlNode cs in d.GetElementsByTagName("clrScheme"))
+            for (int i = 0; i < order.Length; i++)
+                foreach (System.Xml.XmlNode n in cs.ChildNodes)
+                {
+                    if (n.LocalName != order[i]) continue;
+                    foreach (System.Xml.XmlNode c in n.ChildNodes)
+                    {
+                        System.Xml.XmlElement ce = c as System.Xml.XmlElement; if (ce == null) continue;
+                        string v = ce.GetAttribute("val"), lc = ce.GetAttribute("lastClr");
+                        string hex = lc.Length == 6 ? lc : (v.Length == 6 ? v : "");
+                        if (hex.Length == 6) { try { th[i] = ColorTranslator.FromHtml("#" + hex); } catch (Exception) { } }
+                    }
+                }
+        return th;
+    }
+
+    Color? XmlColor(System.Xml.XmlElement ce, Color[] th)
+    {
+        if (ce == null) return null;
+        double tint = 0; double.TryParse(ce.GetAttribute("tint"), NumberStyles.Float, CultureInfo.InvariantCulture, out tint);
+        string rgb = ce.GetAttribute("rgb"); int n;
+        if (rgb.Length == 8) { if (rgb.Substring(0, 2) == "00" && rgb == "00000000") return null; try { return Tint(Color.FromArgb(Convert.ToInt32(rgb.Substring(2, 2), 16), Convert.ToInt32(rgb.Substring(4, 2), 16), Convert.ToInt32(rgb.Substring(6, 2), 16)), tint); } catch (Exception) { return null; } }
+        if (int.TryParse(ce.GetAttribute("theme"), out n) && n >= 0 && n < th.Length) return Tint(th[n], tint);
+        if (int.TryParse(ce.GetAttribute("indexed"), out n) && n >= 0 && n < IdxPal.Length) return Tint(ColorTranslator.FromHtml("#" + IdxPal[n]), tint);
+        return null;
+    }
+
+    List<XfStyle> StyleTable()
+    {
+        List<XfStyle> res = new List<XfStyle>();
+        if (!z.ContainsKey("xl/styles.xml")) return res;
+        Color[] th = ThemeColors();
         System.Xml.XmlDocument d = SgForm.Xml(z["xl/styles.xml"]);
+        List<Color?> fills = new List<Color?>(); List<XfStyle> fonts = new List<XfStyle>();
         foreach (System.Xml.XmlNode fs in d.GetElementsByTagName("fills"))
             foreach (System.Xml.XmlNode f in fs.ChildNodes)
             {
@@ -3129,32 +3195,38 @@ class UsageFile
                 foreach (System.Xml.XmlNode pf in f.ChildNodes)
                 {
                     if (pf.LocalName != "patternFill" || ((System.Xml.XmlElement)pf).GetAttribute("patternType") != "solid") continue;
-                    foreach (System.Xml.XmlNode fg in pf.ChildNodes)
-                    {
-                        System.Xml.XmlElement fe = fg as System.Xml.XmlElement;
-                        if (fe == null || fe.LocalName != "fgColor") continue;
-                        string rgb = fe.GetAttribute("rgb");
-                        if (rgb.Length == 8) { try { Color c = Color.FromArgb(Convert.ToInt32(rgb.Substring(2, 2), 16), Convert.ToInt32(rgb.Substring(4, 2), 16), Convert.ToInt32(rgb.Substring(6, 2), 16)); if (rgb.Substring(0, 2) != "00") col = c; } catch (Exception) { } }
-                    }
+                    foreach (System.Xml.XmlNode fg in pf.ChildNodes) if (fg.LocalName == "fgColor") col = XmlColor(fg as System.Xml.XmlElement, th);
                 }
                 fills.Add(col);
+            }
+        foreach (System.Xml.XmlNode fs in d.GetElementsByTagName("fonts"))
+            foreach (System.Xml.XmlNode f in fs.ChildNodes)
+            {
+                XfStyle x = new XfStyle();
+                foreach (System.Xml.XmlNode c in f.ChildNodes)
+                {
+                    if (c.LocalName == "b") { string bv = ((System.Xml.XmlElement)c).GetAttribute("val"); x.Bold = bv != "0" && bv != "false"; }
+                    else if (c.LocalName == "color") x.FontColor = XmlColor(c as System.Xml.XmlElement, th);
+                }
+                fonts.Add(x);
             }
         foreach (System.Xml.XmlNode cx in d.GetElementsByTagName("cellXfs"))
             foreach (System.Xml.XmlNode xf in cx.ChildNodes)
             {
                 System.Xml.XmlElement e = xf as System.Xml.XmlElement; if (e == null || e.LocalName != "xf") continue;
-                int id; Color? c2 = null;
-                if (int.TryParse(e.GetAttribute("fillId"), out id) && id >= 0 && id < fills.Count) c2 = fills[id];
-                xfFill.Add(c2);
+                XfStyle r = new XfStyle(); int id;
+                if (int.TryParse(e.GetAttribute("fillId"), out id) && id >= 0 && id < fills.Count) r.Fill = fills[id];
+                if (int.TryParse(e.GetAttribute("fontId"), out id) && id >= 0 && id < fonts.Count) { r.FontColor = fonts[id].FontColor; r.Bold = fonts[id].Bold; }
+                res.Add(r);
             }
-        return xfFill;
+        return res;
     }
 
     public Bitmap RenderLog(string tool, out string err)
     {
         err = "";
         System.Xml.XmlDocument d = Doc(LogSheet);
-        List<Color?> xfFill = FillTable();
+        List<XfStyle> xfSt = StyleTable();
         int nc = cDesc - cDate + 1;
         double[] wch = new double[nc]; for (int i = 0; i < nc; i++) wch[i] = 9;
         foreach (System.Xml.XmlNode cs in d.GetElementsByTagName("cols"))
@@ -3168,13 +3240,13 @@ class UsageFile
             }
         int[] wpx = new int[nc]; for (int i = 0; i < nc; i++) wpx[i] = (int)Math.Max(48, Math.Min(620, wch[i] * 7 + 5));
         string dfmt = Family == "A1A2" ? "yyyy-MM-dd" : "yyyy/MM/dd";
-        List<string[]> rows = new List<string[]>(); List<Color?[]> rf = new List<Color?[]>();
-        string[] hdr = null; Color?[] hf = null;
+        List<string[]> rows = new List<string[]>(); List<XfStyle[]> rf = new List<XfStyle[]>();
+        string[] hdr = null; XfStyle[] hf = null;
         foreach (System.Xml.XmlNode n in SheetDataNode(d).ChildNodes)
         {
             System.Xml.XmlElement re = n as System.Xml.XmlElement; if (re == null || re.LocalName != "row") continue;
             int rn = RowOf(re);
-            string[] t = new string[nc]; Color?[] f = new Color?[nc]; string tc = "";
+            string[] t = new string[nc]; XfStyle[] f = new XfStyle[nc]; string tc = "";
             for (int i = 0; i < nc; i++) t[i] = "";
             foreach (System.Xml.XmlNode cn in re.ChildNodes)
             {
@@ -3184,7 +3256,7 @@ class UsageFile
                 if (IsDateCell(ce) && ce.GetAttribute("t") != "s" && ce.GetAttribute("t") != "inlineStr")
                 { double v; if (double.TryParse(tx, NumberStyles.Float, CultureInfo.InvariantCulture, out v)) { try { tx = new DateTime(1899, 12, 30).AddDays(v).ToString(dfmt, CultureInfo.InvariantCulture); } catch (Exception) { } } }
                 t[col - cDate] = tx.Replace("\r", "").TrimEnd(new char[] { ' ', '\n' });
-                int s; if (int.TryParse(ce.GetAttribute("s"), out s) && s >= 0 && s < xfFill.Count) f[col - cDate] = xfFill[s];
+                int s; if (int.TryParse(ce.GetAttribute("s"), out s) && s >= 0 && s < xfSt.Count) f[col - cDate] = xfSt[s];
                 if (col == cTool) tc = tx;
             }
             if (rn == 1) { hdr = t; hf = f; }
@@ -3201,7 +3273,7 @@ class UsageFile
         {
             int h = 26;
             for (int i = 0; i < nc; i++)
-                if (rows[r][i].Length > 0) h = Math.Max(h, TextRenderer.MeasureText(rows[r][i], r == 0 ? bold : font, new Size(wpx[i] - 10, 0), fl & ~TextFormatFlags.VerticalCenter).Height + 10);
+                if (rows[r][i].Length > 0) h = Math.Max(h, TextRenderer.MeasureText(rows[r][i], (r == 0 || (rf[r][i] != null && rf[r][i].Bold)) ? bold : font, new Size(wpx[i] - 10, 0), fl & ~TextFormatFlags.VerticalCenter).Height + 10);
             hpx[r] = h; totalH += h;
         }
         Bitmap bmp = new Bitmap(total + 1, totalH + 1);
@@ -3217,10 +3289,13 @@ class UsageFile
                     for (int i = 0; i < nc; i++)
                     {
                         Rectangle rc = new Rectangle(x, y, wpx[i], hpx[r]);
-                        Color bg = rf[r][i].HasValue ? rf[r][i].Value : (r == 0 ? Color.FromArgb(242, 242, 242) : Color.White);
+                        XfStyle xs = rf[r][i];
+                        Color bg = xs != null && xs.Fill.HasValue ? xs.Fill.Value : Color.White;
+                        Color fc = xs != null && xs.FontColor.HasValue ? xs.FontColor.Value : Color.Black;
+                        bool bd = r == 0 || (xs != null && xs.Bold);
                         using (SolidBrush b = new SolidBrush(bg)) g.FillRectangle(b, rc);
                         g.DrawRectangle(pen, rc);
-                        TextRenderer.DrawText(g, rows[r][i], r == 0 ? bold : font, new Rectangle(x + 5, y + 2, wpx[i] - 10, hpx[r] - 4), Color.Black, fl | (r == 0 ? TextFormatFlags.HorizontalCenter : 0));
+                        TextRenderer.DrawText(g, rows[r][i], bd ? bold : font, new Rectangle(x + 5, y + 2, wpx[i] - 10, hpx[r] - 4), fc, fl | (r == 0 ? TextFormatFlags.HorizontalCenter : 0));
                         x += wpx[i];
                     }
                     y += hpx[r];
@@ -3630,7 +3705,7 @@ class MainForm : Form
     Label lblPipe;
     const string NoChange = "(不變更)";
     const string DefaultSupply = "預排";   // 自動填寫分頁 Supply Status 的預設值
-    const string AppVersion = "B 2.19";     // 版本顯示 (視窗右上角),改版時修改這裡
+    const string AppVersion = "B 2.20";     // 版本顯示 (視窗右上角),改版時修改這裡
     TextBox tbToolQ, tbSupDate, tbSupTools;
     PdfDrawing pdf;                 // 匯入的單線圖
     List<string> pdfGases;          // 單線圖上的氣體 (GAS Name 只能選這些;null = 不限制)
@@ -6775,40 +6850,59 @@ class MainForm : Form
         double w = Convert.ToDouble(Xl.Get(rng, "Width")), h = Convert.ToDouble(Xl.Get(rng, "Height"));
         if (System.IO.File.Exists(path)) System.IO.File.Delete(path);
         string firstErr = "";
+        // 方法一:依畫面所見複製成點陣圖 (隱藏的列不會出現),再從剪貼簿存成 PNG
         try
         {
-            Xl.Method(rng, "CopyPicture", 1, -4147);                 // 依畫面所見 (隱藏的列不會出現),圖片格式
-            object cos; try { cos = Xl.Get(ws, "ChartObjects"); } catch (Exception) { cos = Xl.Method(ws, "ChartObjects"); }
-            object co = Xl.Method(cos, "Add", 0.0, 0.0, w + 2, h + 2);
-            try
-            {
-                object ch = Xl.Get(co, "Chart");
-                try { Xl.Set(Xl.Get(Xl.Get(Xl.Get(ch, "ChartArea"), "Format"), "Line"), "Visible", 0); } catch (Exception) { }
-                Xl.Method(ch, "Paste");
-                Xl.Method(ch, "Export", path, "PNG");
-            }
-            finally { try { Xl.Method(co, "Delete"); } catch (Exception) { } }
+            Xl.Method(rng, "CopyPicture", 1, 2);
+            Image im = null;
+            for (int i = 0; i < 15 && im == null; i++) { try { im = Clipboard.GetImage(); } catch (Exception) { } if (im == null) { System.Threading.Thread.Sleep(150); Application.DoEvents(); } }
+            if (im != null) { using (im) im.Save(path, System.Drawing.Imaging.ImageFormat.Png); }
         }
         catch (Exception ex) { firstErr = Xl.Msg(ex); }
-        if (!System.IO.File.Exists(path))
+        // 方法二:貼到暫時的圖表再匯出
+        if (!System.IO.File.Exists(path) || ImageIsBlank(path))
         {
-            // 備用:複製成點陣圖,再從剪貼簿存檔
             try
             {
-                Xl.Method(rng, "CopyPicture", 1, 2);
-                Image im = null;
-                for (int i = 0; i < 10 && im == null; i++) { im = Clipboard.GetImage(); if (im == null) System.Threading.Thread.Sleep(150); }
-                if (im != null) { using (im) im.Save(path, System.Drawing.Imaging.ImageFormat.Png); }
+                try { System.IO.File.Delete(path); } catch (Exception) { }
+                Xl.Method(rng, "CopyPicture", 1, -4147);
+                object cos; try { cos = Xl.Get(ws, "ChartObjects"); } catch (Exception) { cos = Xl.Method(ws, "ChartObjects"); }
+                object co = Xl.Method(cos, "Add", 0.0, 0.0, w + 2, h + 2);
+                try
+                {
+                    try { Xl.Method(co, "Activate"); } catch (Exception) { }
+                    object ch = Xl.Get(co, "Chart");
+                    try { Xl.Set(Xl.Get(Xl.Get(Xl.Get(ch, "ChartArea"), "Format"), "Line"), "Visible", 0); } catch (Exception) { }
+                    Xl.Method(ch, "Paste");
+                    Xl.Method(ch, "Export", path, "PNG");
+                }
+                finally { try { Xl.Method(co, "Delete"); } catch (Exception) { } }
             }
             catch (Exception ex2) { if (firstErr.Length == 0) firstErr = Xl.Msg(ex2); }
         }
         try { Xl.Set(Xl.App(), "CutCopyMode", false); } catch (Exception) { }
+        if (System.IO.File.Exists(path) && ImageIsBlank(path)) { SetStatus(false, "輸出的圖片是空白的 (Excel 沒有畫出內容),請把 Excel 視窗保持在前景再試一次。" + (firstErr.Length > 0 ? firstErr : "")); return; }
         if (!System.IO.File.Exists(path)) { SetStatus(false, "Excel 沒有產生圖片 (範圍可能太大)。" + (firstErr.Length > 0 ? firstErr : "")); return; }
         bool clip = CopyImageFile(path);
         SetStatus(true, "已輸出圖片:" + path + (clip ? ",並複製到剪貼簿。" : "。(剪貼簿複製失敗)"));
     }
 
     static string XlCol(int n) { string s = ""; while (n > 0) { int m = (n - 1) % 26; s = (char)('A' + m) + s; n = (n - 1) / 26; } return s; }
+
+    static bool ImageIsBlank(string path)
+    {
+        try
+        {
+            using (Image im0 = Image.FromFile(path)) using (Bitmap bm = new Bitmap(im0))
+            {
+                int stepX = Math.Max(1, bm.Width / 120), stepY = Math.Max(1, bm.Height / 120);
+                for (int y = 0; y < bm.Height; y += stepY) for (int x = 0; x < bm.Width; x += stepX)
+                { Color c = bm.GetPixel(x, y); if (c.A > 0 && (c.R < 245 || c.G < 245 || c.B < 245)) return false; }
+            }
+            return true;
+        }
+        catch (Exception) { return false; }
+    }
 
     static bool CopyImageFile(string path)
     {
