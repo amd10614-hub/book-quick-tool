@@ -11,7 +11,7 @@ using System.Windows.Forms;
 [assembly: AssemblyTitle("Quick book")]
 [assembly: AssemblyProduct("Quick book")]
 [assembly: AssemblyDescription("Excel 輔助工具:VMB 點位的篩選、填寫與整理")]
-[assembly: AssemblyVersion("2.28.0.0")]
+[assembly: AssemblyVersion("2.29.0.0")]
 
 // ===== 以晚期繫結 (late binding) 控制執行中的 Excel,不需要安裝任何元件 =====
 static class Xl
@@ -3885,7 +3885,7 @@ class MainForm : Form
     Label lblPipe;
     const string NoChange = "(不變更)";
     const string DefaultSupply = "預排";   // 自動填寫分頁 Supply Status 的預設值
-    const string AppVersion = "B 2.28";     // 版本顯示 (視窗右上角),改版時修改這裡
+    const string AppVersion = "B 2.29";     // 版本顯示 (視窗右上角),改版時修改這裡
     TextBox tbToolQ, tbSupDate, tbSupTools;
     PdfDrawing pdf;                 // 匯入的單線圖
     List<string> pdfGases;          // 單線圖上的氣體 (GAS Name 只能選這些;null = 不限制)
@@ -4053,7 +4053,7 @@ class MainForm : Form
         foreach (TabPage tp in tabs.TabPages)
             foreach (Control c in tp.Controls)
             {
-                if (tp.Text == "表單填入" || tp.Text == "更新資訊") break;
+                if (tp.Text == "表單填入" || tp.Text == "更新資訊" || tp.Text == "機台點位資訊") break;
                 if (c.Right > 420) continue;      // 已經是滿版寬度
                 c.Left = 12 + (int)Math.Round((c.Left - 12) * k);
                 c.Width = (int)Math.Round(c.Width * k);
@@ -5331,16 +5331,18 @@ class MainForm : Form
 
     void BuildPointsTab(TabPage p)
     {
-        p.Controls.Add(L("篩選欄位", 12, 8));
-        cbField = new RoundCombo { Location = new Point(12, 30), Size = new Size(256, 28), DropDownStyle = ComboBoxStyle.DropDownList };
+        Font title = new Font("Microsoft JhengHei UI", 10f, FontStyle.Bold);
+        p.Controls.Add(new Label { Text = "機台點位篩選", Location = new Point(12, 6), Size = new Size(300, 22), ForeColor = Ui.Teal, Font = title });
+        p.Controls.Add(L("篩選欄位", 12, 34));
+        cbField = new RoundCombo { Location = new Point(12, 56), Size = new Size(290, 28), DropDownStyle = ComboBoxStyle.DropDownList };
         cbField.Items.AddRange(new object[] { "機台名稱 (Source /Tool Code、EQ Name)", "機台簡碼 / 別名 (CLOM、Micap_id)" });
         cbField.SelectedIndex = 0;
         p.Controls.Add(cbField);
-        chkExact = new RoundCheck { Text = "完全符合", Checked = true, Location = new Point(280, 34), AutoSize = true };
+        chkExact = new RoundCheck { Text = "完全符合", Checked = true, Location = new Point(318, 60), AutoSize = true };
         p.Controls.Add(chkExact);
 
-        p.Controls.Add(L("輸入值 (可多台:用逗號或換行分隔)", 12, 66));
-        tbToolQ = new TextBox { Location = new Point(12, 90), Size = new Size(378, 58), Multiline = true, ScrollBars = ScrollBars.Vertical, AcceptsReturn = true };
+        p.Controls.Add(L("輸入值 (可多台:用逗號或換行分隔)", 12, 92));
+        tbToolQ = new TextBox { Location = new Point(12, 114), Size = new Size(424, 42), Multiline = true, ScrollBars = ScrollBars.Vertical, AcceptsReturn = true };
         p.Controls.Add(tbToolQ);
         tbToolQ.KeyDown += delegate (object s, KeyEventArgs e)
         { if (e.KeyCode == Keys.Enter && e.Control) { e.SuppressKeyPress = true; Run(RunPointsFilter); } };
@@ -5351,56 +5353,92 @@ class MainForm : Form
             { tbToolQ.Text = tool; autoTool = tool; }
         };
 
-        Button go = new RoundButton { Text = "執行篩選", Location = new Point(12, 158), Size = new Size(120, 34) };
-        Button clr = new RoundButton { Text = "清除篩選", Location = new Point(141, 158), Size = new Size(120, 34) };
-        Button pic = new RoundButton { Text = "輸出圖片", Location = new Point(270, 158), Size = new Size(120, 34) };
+        Button go = new RoundButton { Text = "執行篩選", Location = new Point(12, 162), Size = new Size(136, 34) };
+        Button clr = new RoundButton { Text = "清除篩選", Location = new Point(156, 162), Size = new Size(136, 34) };
+        Button pic = new RoundButton { Text = "輸出圖片", Location = new Point(300, 162), Size = new Size(136, 34) };
         pic.Click += delegate { Run(delegate { ExportBookPicture("tool"); }); };
         new ToolTip().SetToolTip(go, "Ctrl+Enter 也可執行");
         go.Click += delegate { Run(RunPointsFilter); };
         clr.Click += delegate { Run(ClearPoints); };
         p.Controls.Add(go); p.Controls.Add(clr); p.Controls.Add(pic);
 
-        lblPts = new Label { Location = new Point(12, 202), Size = new Size(378, 22), ForeColor = Color.DimGray };
+        lblPts = new Label { Location = new Point(12, 202), Size = new Size(424, 20), ForeColor = Color.DimGray };
         p.Controls.Add(lblPts);
 
         lvPts = new ListView
         {
-            Location = new Point(12, 226), Size = new Size(378, 110), View = View.Details,
+            Location = new Point(12, 224), Size = new Size(424, 84), View = View.Details,
             FullRowSelect = true, GridLines = true, MultiSelect = true, HideSelection = false
         };
-        lvPts.Columns.Add("機台 / 簡碼", 90);
-        lvPts.Columns.Add("GAS Name", 76);
-        lvPts.Columns.Add("氣源點 (VMB Code-VMBStick,可複製)", 180);
+        lvPts.Columns.Add("機台 / 簡碼", 100);
+        lvPts.Columns.Add("GAS Name", 86);
+        lvPts.Columns.Add("氣源點 (VMB Code-VMBStick,可複製)", 209);
         lvPts.DoubleClick += delegate { Run(delegate { CopyPts(false); }); };
         lvPts.SelectedIndexChanged += delegate { UpdateMailPreview(); };
         lvPts.KeyDown += delegate (object s, KeyEventArgs e)
         { if (e.Control && e.KeyCode == Keys.C) { e.SuppressKeyPress = true; Run(delegate { CopyPts(false); }); } };
         p.Controls.Add(lvPts);
 
-        Button c1 = new RoundButton { Text = "複製選取", Location = new Point(12, 344), Size = new Size(184, 34) };
-        Button c2 = new RoundButton { Text = "複製全部", Location = new Point(206, 344), Size = new Size(184, 34) };
+        Button c1 = new RoundButton { Text = "複製選取", Location = new Point(12, 314), Size = new Size(206, 34) };
+        Button c2 = new RoundButton { Text = "複製全部", Location = new Point(230, 314), Size = new Size(206, 34) };
         ToolTip tipCp = new ToolTip(); tipCp.SetToolTip(c1, "雙擊清單或 Ctrl+C 也可複製");
         c1.Click += delegate { Run(delegate { CopyPts(false); }); };
         c2.Click += delegate { Run(delegate { CopyPts(true); }); };
         p.Controls.Add(c1); p.Controls.Add(c2);
 
-        // ---- Mail 資訊 ----
-        p.Controls.Add(L("Mail 資訊", 12, 388));
-        cbMail = new RoundCombo { Location = new Point(12, 412), Size = new Size(120, 28), DropDownStyle = ComboBoxStyle.DropDownList };
+        p.Controls.Add(new Panel { Location = new Point(12, 356), Size = new Size(424, 1), BackColor = Ui.Line });
+        BuildUsageSection(p, 364);
+    }
+
+    // ---- 使用率表單填入 (放在「機台點位資訊」頁下方) ----
+    void BuildUsageSection(TabPage p, int y)
+    {
+        Font title = new Font("Microsoft JhengHei UI", 10f, FontStyle.Bold);
+        p.Controls.Add(new Label { Text = "使用率表單填入", Location = new Point(12, y), Size = new Size(300, 22), ForeColor = Ui.Teal, Font = title });
+        bookCard2 = new DropCard { Location = new Point(12, y + 26), Size = new Size(206, 62), Title = "拖入 Book xlsx", Hint = "TAKE OFF BOOK", Badge = "BOOK", DoneHint = "已讀取,可再拖入更換" };
+        bookCard2.Click += delegate { Run(delegate { ImportBook(null); }); };
+        p.Controls.Add(bookCard2);
+        usageCard = new DropCard { Location = new Point(230, y + 26), Size = new Size(206, 62), Title = "拖入使用率 xlsx", Hint = "A1A2 / A3 / A3-2", Badge = "XLS", DoneHint = "已讀取,可再拖入更換" };
+        usageCard.Click += delegate { Run(delegate { ImportUsage(null); }); };
+        p.Controls.Add(usageCard);
+        Font small = new Font("Microsoft JhengHei UI", 8.5f);
+        p.Controls.Add(new Label { Text = "機台碼", Location = new Point(12, y + 96), Size = new Size(52, 22), ForeColor = Color.DimGray, Font = small, TextAlign = ContentAlignment.MiddleLeft });
+        tbUTool = new TextBox { Location = new Point(66, y + 94), Size = new Size(140, 24) };
+        p.Controls.Add(tbUTool);
+        p.Controls.Add(new Label { Text = "排點日期", Location = new Point(218, y + 96), Size = new Size(60, 22), ForeColor = Color.DimGray, Font = small, TextAlign = ContentAlignment.MiddleLeft });
+        tbUDate = new TextBox { Location = new Point(280, y + 94), Size = new Size(156, 24) };
+        p.Controls.Add(tbUDate);
+        Button wu = new RoundButton { Text = "寫入使用率", Location = new Point(12, y + 128), Size = new Size(130, 34), Primary = true };
+        wu.Click += delegate { Run(WriteUsage); };
+        p.Controls.Add(wu);
+        Button wuImg = new RoundButton { Text = "輸出使用率圖片", Location = new Point(150, y + 128), Size = new Size(150, 34) };
+        wuImg.Click += delegate { Run(ExportUsagePicture); };
+        p.Controls.Add(wuImg);
+        lblUsage = new NoteBox { Location = new Point(12, y + 170), Size = new Size(424, 34) };          // 使用率填入狀態說明 2 行
+        p.Controls.Add(lblUsage);
+    }
+
+    // ---- Mail 資訊 (放在「表單填入」頁下方) ----
+    void BuildMailSection(TabPage p, int y)
+    {
+        Font title = new Font("Microsoft JhengHei UI", 10f, FontStyle.Bold);
+        p.Controls.Add(new Panel { Location = new Point(12, y), Size = new Size(424, 1), BackColor = Ui.Line });
+        p.Controls.Add(new Label { Text = "Mail 資訊", Location = new Point(12, y + 8), Size = new Size(300, 22), ForeColor = Ui.Teal, Font = title });
+        cbMail = new RoundCombo { Location = new Point(12, y + 36), Size = new Size(136, 28), DropDownStyle = ComboBoxStyle.DropDownList };
         cbMail.Items.AddRange(new object[] { "預排信", "修改信", "確認信" });
         cbMail.SelectedIndex = 0;
         cbMail.SelectedIndexChanged += delegate { UpdateMailPreview(); };
         p.Controls.Add(cbMail);
-        Button mTo = new RoundButton { Text = "複製收件者", Location = new Point(141, 409), Size = new Size(120, 34) };
-        Button mCc = new RoundButton { Text = "複製 CC", Location = new Point(270, 409), Size = new Size(120, 34) };
-        Button mSub = new RoundButton { Text = "複製標題", Location = new Point(12, 449), Size = new Size(184, 34) };
-        Button mBody = new RoundButton { Text = "複製內文", Location = new Point(206, 449), Size = new Size(184, 34) };
+        Button mTo = new RoundButton { Text = "複製收件者", Location = new Point(156, y + 33), Size = new Size(136, 34) };
+        Button mCc = new RoundButton { Text = "複製 CC", Location = new Point(300, y + 33), Size = new Size(136, 34) };
+        Button mSub = new RoundButton { Text = "複製標題", Location = new Point(12, y + 75), Size = new Size(206, 34) };
+        Button mBody = new RoundButton { Text = "複製內文", Location = new Point(230, y + 75), Size = new Size(206, 34) };
         mTo.Click += delegate { Run(delegate { CopyMailList("\u6536\u4ef6\u8005", "收件者"); }); };
         mCc.Click += delegate { Run(delegate { CopyMailList("CC", "CC"); }); };
         mSub.Click += delegate { Run(delegate { CopyMailText(true); }); };
         mBody.Click += delegate { Run(delegate { CopyMailText(false); }); };
         p.Controls.Add(mTo); p.Controls.Add(mCc); p.Controls.Add(mSub); p.Controls.Add(mBody);
-        lblMail = new Label { Location = new Point(12, 491), Size = new Size(378, 20), ForeColor = Color.DimGray, Font = new Font("Microsoft JhengHei UI", 8.5f), AutoEllipsis = true };
+        lblMail = new Label { Location = new Point(12, y + 117), Size = new Size(424, 20), ForeColor = Color.DimGray, Font = new Font("Microsoft JhengHei UI", 8.5f), AutoEllipsis = true };
         p.Controls.Add(lblMail);
         UpdateMailPreview();
     }
@@ -5736,30 +5774,7 @@ class MainForm : Form
         };
         p.Controls.Add(wr); p.Controls.Add(re); p.Controls.Add(cl);
 
-        // 使用率表單填入
-        Label t2 = new Label { Text = "使用率表單填入", Location = new Point(12, 328), Size = new Size(300, 22), ForeColor = Ui.Teal, Font = title };
-        p.Controls.Add(t2);
-        bookCard2 = new DropCard { Location = new Point(12, 356), Size = new Size(206, 66), Title = "拖入 Book xlsx", Hint = "TAKE OFF BOOK", Badge = "BOOK", DoneHint = "已讀取,可再拖入更換" };
-        bookCard2.Click += delegate { Run(delegate { ImportBook(null); }); };
-        p.Controls.Add(bookCard2);
-        usageCard = new DropCard { Location = new Point(230, 356), Size = new Size(206, 66), Title = "拖入使用率 xlsx", Hint = "A1A2 / A3 / A3-2", Badge = "XLS", DoneHint = "已讀取,可再拖入更換" };
-        usageCard.Click += delegate { Run(delegate { ImportUsage(null); }); };
-        p.Controls.Add(usageCard);
-        Font small = new Font("Microsoft JhengHei UI", 8.5f);
-        p.Controls.Add(new Label { Text = "機台碼", Location = new Point(12, 432), Size = new Size(52, 22), ForeColor = Color.DimGray, Font = small, TextAlign = ContentAlignment.MiddleLeft });
-        tbUTool = new TextBox { Location = new Point(66, 430), Size = new Size(140, 24) };
-        p.Controls.Add(tbUTool);
-        p.Controls.Add(new Label { Text = "排點日期", Location = new Point(218, 432), Size = new Size(60, 22), ForeColor = Color.DimGray, Font = small, TextAlign = ContentAlignment.MiddleLeft });
-        tbUDate = new TextBox { Location = new Point(280, 430), Size = new Size(156, 24) };
-        p.Controls.Add(tbUDate);
-        Button wu = new RoundButton { Text = "寫入使用率", Location = new Point(12, 466), Size = new Size(130, 34), Primary = true };
-        wu.Click += delegate { Run(WriteUsage); };
-        p.Controls.Add(wu);
-        Button wuImg = new RoundButton { Text = "輸出使用率圖片", Location = new Point(150, 466), Size = new Size(150, 34) };
-        wuImg.Click += delegate { Run(ExportUsagePicture); };
-        p.Controls.Add(wuImg);
-        lblUsage = new NoteBox { Location = new Point(12, 508), Size = new Size(424, 34) };          // 使用率填入狀態說明 2 行
-        p.Controls.Add(lblUsage);
+        BuildMailSection(p, 322);
     }
 
     // 自動填寫頁的機台碼、排點日期 → 同步到表單填入頁 (A1A2 日期用 2026-12-08,其他用 2026/12/08)
