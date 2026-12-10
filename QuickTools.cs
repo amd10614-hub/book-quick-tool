@@ -11,7 +11,7 @@ using System.Windows.Forms;
 [assembly: AssemblyTitle("Quick book")]
 [assembly: AssemblyProduct("Quick book")]
 [assembly: AssemblyDescription("Excel 輔助工具:VMB 點位的篩選、填寫與整理")]
-[assembly: AssemblyVersion("2.27.0.0")]
+[assembly: AssemblyVersion("2.28.0.0")]
 
 // ===== 以晚期繫結 (late binding) 控制執行中的 Excel,不需要安裝任何元件 =====
 static class Xl
@@ -691,6 +691,13 @@ class FilterCombo
     {
         foreach (string tk in Tokens(Cb.Text.Trim())) if (!HasExact(tk)) return tk;
         return Cb.Text.Trim();
+    }
+
+    // 清單裡第一個符合條件的氣體 (找不到回傳 null)
+    public string FirstWhere(Predicate<string> match)
+    {
+        foreach (string x in all) if (match(x)) return x;
+        return null;
     }
 
     // null = 全部 (不篩選);多個氣體以 \u0001 相連
@@ -2019,7 +2026,7 @@ class DropCard : Control
 // 步驟列:單線圖 → 篩選 → 自動填寫
 class StepBar : Control
 {
-    public static readonly string[] Steps = new string[] { "單線圖", "篩選", "自動填寫", "表單填入", "機台點位資訊" };
+    public static readonly string[] Steps = new string[] { "單線圖", "篩選", "自動填寫", "機台點位資訊", "表單填入" };
     public int Current = -1;
     public bool[] Done = new bool[5];
     public event Action<int> StepClicked;
@@ -3878,7 +3885,7 @@ class MainForm : Form
     Label lblPipe;
     const string NoChange = "(不變更)";
     const string DefaultSupply = "預排";   // 自動填寫分頁 Supply Status 的預設值
-    const string AppVersion = "B 2.27";     // 版本顯示 (視窗右上角),改版時修改這裡
+    const string AppVersion = "B 2.28";     // 版本顯示 (視窗右上角),改版時修改這裡
     TextBox tbToolQ, tbSupDate, tbSupTools;
     PdfDrawing pdf;                 // 匯入的單線圖
     List<string> pdfGases;          // 單線圖上的氣體 (GAS Name 只能選這些;null = 不限制)
@@ -3927,6 +3934,8 @@ class MainForm : Form
     int lastStickCol;
     bool suppressSelect;
     bool rebuilding;
+    bool fillDone;        // 單線圖上的氣體都已寫入 (步驟 3 打勾)
+    bool autoGas;         // 匯入單線圖後,依序自動篩選每一種氣體
     bool stage1Done;      // 是否已按過「3. 先篩選一次」(必須先篩選,4、5 與找最近點才能使用)
     bool availHasArea, availHasGas;
     List<string[]> avail = new List<string[]>();   // 可選的點位列:{Scada, Location, Area, Gas} (Supply Status 為「空」的列)
@@ -3965,11 +3974,11 @@ class MainForm : Form
         tabs.TabPages.Add(tpF);
         tabs.TabPages.Add(tpA);
         tabs.TabPages.Add(tpP);
-        tabs.TabPages.Add(tpU);
         tabs.TabPages.Add(tpC);
+        tabs.TabPages.Add(tpU);
         foreach (TabPage tp0 in tabs.TabPages) { tp0.UseVisualStyleBackColor = false; tp0.BackColor = Ui.Bg; }
         Controls.Add(tabs);
-        stepBar.StepClicked += delegate (int i) { tabs.SelectedIndex = i == 3 ? 5 : (i == 4 ? 3 : i); };
+        stepBar.StepClicked += delegate (int i) { tabs.SelectedIndex = i; };
         BuildFilterTab(tpF);
         BuildFillTab(tpA);
         BuildPointsTab(tpP);
@@ -4017,7 +4026,7 @@ class MainForm : Form
         };
         tabs.SelectedIndexChanged += delegate
         {
-            if (tabs.SelectedIndex != 4) return;
+            if (tabs.SelectedIndex != 5) return;
             if (tbSupTools.Text.Trim().Length == 0 && fb[1].Text.Trim().Length > 0) tbSupTools.Text = fb[1].Text.Trim();
             try { if (updKey != SheetData.SheetKey()) LoadUpdateRows(); }
             catch (Exception e) { SetStatus(false, Xl.Msg(e)); }
@@ -4086,12 +4095,12 @@ class MainForm : Form
     {
         if (stepBar == null) return;
         int ti = tabs.SelectedIndex;
-        stepBar.Current = ti < 3 ? ti : (ti == 5 ? 3 : (ti == 3 ? 4 : -1));
+        stepBar.Current = ti < 5 ? ti : -1;
         stepBar.Done[0] = pdf != null;
         stepBar.Done[1] = stage1Done;
-        stepBar.Done[2] = false;
-        stepBar.Done[3] = form != null;
-        stepBar.Done[4] = false;
+        stepBar.Done[2] = fillDone;
+        stepBar.Done[3] = false;
+        stepBar.Done[4] = form != null;
         stepBar.Invalidate();
     }
 
@@ -4450,7 +4459,7 @@ class MainForm : Form
         catch (Exception ex) { SetStatus(false, "讀取已供氣機台失敗:" + ex.Message); return; }
         supplyFile = f;
         supplyCard.FileName = f.FileName; supplyCard.Invalidate();
-        tabs.SelectedIndex = 4;
+        tabs.SelectedIndex = 5;
         RunSupplyCompare();
     }
 
@@ -5003,7 +5012,7 @@ class MainForm : Form
             }
         }
         catch (Exception ex) { SetStatus(false, "讀取單線圖失敗:" + ex.Message); return; }
-        pdf = d; lastFlowKey = ""; chamIdx.Clear();
+        pdf = d; lastFlowKey = ""; chamIdx.Clear(); fillDone = false; autoGas = true;
         lvPdf.Items.Clear();
         foreach (PdfGroup g in d.Groups)
             lvPdf.Items.Add(new ListViewItem(new string[] { g.Gas, g.PipeSize, g.Code, g.PF + (g.PFAlt.Length > 0 ? " (另有 " + g.PFAlt + ")" : ""), g.ChamberId }));
@@ -5120,8 +5129,13 @@ class MainForm : Form
         }
         catch (Exception ex) { note = " (Excel 篩選未執行:" + Xl.Msg(ex) + ")"; }
         tabs.SelectedIndex = 1;
-        SetStatus(true, "已匯入單線圖:TOOL ID " + d.Tool + "、ODD " + d.Odd + "、" + d.AreaCode + "/" + d.Floor + ",氣體 " + pdfGases.Count + " 種。已篩選 Supply Status 為空。" + note);
+        string imp = "已匯入單線圖:TOOL ID " + d.Tool + "、ODD " + d.Odd + "、" + d.AreaCode + "/" + d.Floor + ",氣體 " + pdfGases.Count + " 種。已篩選 Supply Status 為空。" + note;
+        SetStatus(true, imp);
         try { ApplyPdfFlow(false); } catch (Exception) { }
+        // 下一步:從第一種氣體開始自動篩選
+        try { if (stage1Done) AutoPickGas(0, imp); else autoGas = false; }
+        catch (Exception ex) { autoGas = false; SetStatus(true, imp + " (自動篩選氣體未執行:" + Xl.Msg(ex) + ")"); }
+        RefreshSteps();
     }
 
     // 單線圖樓層 → Book 的 VMB Area 樓層 (Port 點的位置):L50 的 port 在 L40/L30;L30 的 port 在 L20/L10
@@ -5154,7 +5168,7 @@ class MainForm : Form
 
     void ClearPdf()
     {
-        pdf = null; pdfGases = null; lastFlowKey = ""; chamIdx.Clear();
+        pdf = null; pdfGases = null; lastFlowKey = ""; chamIdx.Clear(); fillDone = false; autoGas = false;
         lvPdf.Items.Clear();
         lblPdfInfo.Text = "尚未匯入單線圖。";
         pdfCard.FileName = ""; pdfCard.Invalidate();
@@ -5170,8 +5184,10 @@ class MainForm : Form
         return d.Count;
     }
 
-    // 寫入成功後:這個氣體若在圖上有多個 TPOC,換下一個 (PM3 → PM4 …)
-    void AdvanceChamber()
+    // 寫入成功後:同一種氣體在單線圖上有幾組 (例:PM1~PM4、CHA~CHC、MF x3),就依序輪流寫幾次;
+    // 全部寫完就跳回「篩選」頁,換下一種氣體自動篩選;所有氣體都寫完,步驟 3 打勾並跳到「機台點位資訊」
+    void AdvanceChamber() { AdvanceChamber(1); }
+    void AdvanceChamber(int n)
     {
         try
         {
@@ -5179,12 +5195,59 @@ class MainForm : Form
             string gas = fcGas.Value.Split(new char[] { '\u0001' })[0];
             List<PdfGroup> gs = new List<PdfGroup>();
             foreach (PdfGroup g in pdf.Groups) if (GasBaseEq(g.Gas, gas)) gs.Add(g);
-            if (gs.Count < 2 || ChamberCount(gs) < 2) return;
+            if (gs.Count == 0) return;
             int idx; chamIdx.TryGetValue(K(gas), out idx);
-            chamIdx[K(gas)] = idx + 1;
-            ApplyPdfFlow(true);
+            idx += Math.Max(1, n);
+            chamIdx[K(gas)] = idx;
+            if (idx >= gs.Count)
+            {
+                if (autoGas) { GoNextGas(gas); return; }
+                if (gs.Count < 2) return;
+            }
+            if (gs.Count >= 2) ApplyPdfFlow(true);
         }
         catch (Exception) { }
+    }
+
+    // 從單線圖的第 first 種氣體開始,找到 Book 清單裡有的氣體,帶入並自動篩選
+    void AutoPickGas(int first, string prefixNote)
+    {
+        if (pdfGases == null || fcGas == null || !stage1Done) return;
+        List<string> skipped = new List<string>();
+        for (int i = first; i < pdfGases.Count; i++)
+        {
+            string pg = pdfGases[i];
+            string hit = fcGas.FirstWhere(delegate (string x) { return x != FilterCombo.AllText && GasBaseEq(x, pg); });
+            if (hit == null) { skipped.Add(pg); continue; }
+            fcGas.Cb.Text = hit;
+            tabs.SelectedIndex = 1;
+            lastFlowKey = "";
+            try { ApplyPdfFlow(true); } catch (Exception) { }
+            FindNearest();
+            string tail = " 已自動篩選第 " + (i + 1) + "/" + pdfGases.Count + " 種氣體:" + hit + (skipped.Count > 0 ? " (Book 沒有空位而略過:" + string.Join("、", skipped.ToArray()) + ")" : "") + "。選好閥箱後到「自動填寫」寫入。";
+            SetStatus(true, (prefixNote ?? "") + tail);
+            return;
+        }
+        // 剩下的氣體都找不到:視為完成
+        FinishAutoGas(skipped.Count > 0 ? "Book 沒有空位而略過:" + string.Join("、", skipped.ToArray()) + "。" : "");
+    }
+
+    void GoNextGas(string curGas)
+    {
+        int cur = -1;
+        for (int i = 0; i < pdfGases.Count; i++) if (GasBaseEq(pdfGases[i], curGas)) { cur = i; break; }
+        string done = "「" + curGas + "」已寫完。";
+        if (cur < 0 || cur + 1 >= pdfGases.Count) { FinishAutoGas(done); return; }
+        AutoPickGas(cur + 1, done);
+    }
+
+    void FinishAutoGas(string note)
+    {
+        fillDone = true;
+        autoGas = false;
+        tabs.SelectedIndex = 3;
+        RefreshSteps();
+        SetStatus(true, note + "單線圖上的氣體都已處理完,步驟 3 完成,已跳到「機台點位資訊」。");
     }
 
     // 依「篩選」頁選的氣體,把單線圖上的壓力/流量帶入「自動填寫」
@@ -5203,7 +5266,7 @@ class MainForm : Form
         foreach (PdfGroup g in gs) if (stk.Length > 0 && g.Code.Length > 0 && stk.IndexOf(g.Code, StringComparison.OrdinalIgnoreCase) >= 0) { pick = g; byCode = true; break; }
         // 同一個氣體在圖上有好幾個 TPOC (例:PM3、PM4):依序輪流,每寫入一次就換下一個
         int slot = 0;
-        if (!byCode && ChamberCount(gs) > 1)
+        if (!byCode && gs.Count > 1)
         {
             int idx; chamIdx.TryGetValue(K(gas), out idx);
             slot = idx % gs.Count; pick = gs[slot];
@@ -5216,8 +5279,7 @@ class MainForm : Form
         fb[5].Text = pick.Flow;
         if (pick.Chamber.Length > 0) fb[2].Text = pick.Chamber;
         SetStatus(true, "單線圖 " + pick.Gas + " " + pick.PipeSize + ":壓力 " + pick.Pressure + " / 流量 " + pick.Flow
-            + "(已帶入自動填寫)" + (!byCode && ChamberCount(gs) > 1 ? "。此氣體在圖上有 " + gs.Count + " 個 TPOC,現在是第 " + (slot + 1) + " 個:" + pick.Chamber + " (寫入一次後換下一個)。"
-                : gs.Count > 1 ? "。此氣體在圖上有 " + gs.Count + " 組 (不同管徑),目前用 " + pick.PipeSize + " 這組。" : ""));
+            + "(已帶入自動填寫)" + (!byCode && gs.Count > 1 ? "。此氣體在圖上有 " + gs.Count + " 組,現在是第 " + (slot + 1) + " 組:" + pick.Chamber + " (寫入一次後換下一組,寫完 " + gs.Count + " 次換下一種氣體)。" : ""));
     }
 
     // ===== 機台點位資訊 =====
@@ -5741,7 +5803,7 @@ class MainForm : Form
         catch (Exception ex) { SetStatus(false, "讀取使用率檔失敗:" + ex.Message); return; }
         usageFile = u;
         usageCard.FileName = u.FileName; usageCard.Invalidate();
-        tabs.SelectedIndex = 5;
+        tabs.SelectedIndex = 4;
         SyncUsageFields();
         lblUsage.Text = "已讀取 (" + u.Family + "),變更說明分頁:" + u.LogSheet;
         SetStatus(true, "已讀取使用率檔 " + u.Family + "。請確認機台碼、排點日期,按「寫入使用率」。");
@@ -5832,7 +5894,7 @@ class MainForm : Form
         catch (Exception ex) { SetStatus(false, "讀取表單失敗:" + ex.Message); return; }
         form = f;
         formCard.FileName = f.FileName; formCard.Invalidate();
-        tabs.SelectedIndex = 5;
+        tabs.SelectedIndex = 4;
         RunFormCompare();
     }
 
@@ -5853,13 +5915,13 @@ class MainForm : Form
         catch (Exception ex) { SetStatus(false, "讀取 Book 失敗:" + ex.Message); return; }
         bookFile = b;
         SetBookCards(b.FileName);
-        if (tabs.SelectedIndex == 4)       // 在「更新資訊」頁拖入的 Book:留在這一頁,和已供氣機台比對
+        if (tabs.SelectedIndex == 5)       // 在「更新資訊」頁拖入的 Book:留在這一頁,和已供氣機台比對
         {
             if (supplyFile != null) RunSupplyCompare();
             else SetStatus(true, "已讀取 Book「" + b.Sheet + "」" + b.Rows.Count + " 個點位。請再拖入已供氣機台。");
             return;
         }
-        tabs.SelectedIndex = 5;
+        tabs.SelectedIndex = 4;
         if (form != null) RunFormCompare();
         else SetStatus(true, "已讀取 Book「" + b.Sheet + "」" + b.Rows.Count + " 個點位。請再拖入表單。");
     }
@@ -7455,6 +7517,7 @@ class MainForm : Form
         if (tee)
         {
             bool ok = InsertTee(sd, row, teeN, items, cols, chambers, TeeSourceChamber);
+            if (ok) AdvanceChamber(teeN);
             if (ok)
                 SetStatus(true, "已開Tee:複製第 " + row + " 列資料插入第 " + (row + 1) + "~" + (row + teeN) + " 列,並填入自動填寫內容與各自的 Tool Chamber;第 " + row + " 列也已填入自動填寫內容,Tool Chamber 為「" + TeeSourceChamber + "」"
                     + (teeNote.Length > 0 ? "(" + teeNote + ")" : ",VMBStick 依序為 1~" + teeN) + "。列號已變動,請重新按 3 篩選。");
