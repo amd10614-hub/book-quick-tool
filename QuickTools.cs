@@ -11,7 +11,7 @@ using System.Windows.Forms;
 [assembly: AssemblyTitle("Quick book")]
 [assembly: AssemblyProduct("Quick book")]
 [assembly: AssemblyDescription("Excel 輔助工具:VMB 點位的篩選、填寫與整理")]
-[assembly: AssemblyVersion("2.26.0.0")]
+[assembly: AssemblyVersion("2.27.0.0")]
 
 // ===== 以晚期繫結 (late binding) 控制執行中的 Excel,不需要安裝任何元件 =====
 static class Xl
@@ -1413,6 +1413,68 @@ class PdfDrawing
         if (Groups.Count == 0) throw new Exception("沒有讀到任何氣體 (需要有『氣體名稱 管徑』例如 HF 1/4\" 這一行)。");
     }
 
+    // 由 TUMs xlsx (SG 分頁) 建立「單線圖」資料:同一個 Take_Off_No 的氣源點,多個 Tool Chamber 合併成 CH-A,B,C;
+    // 壓力 = Max / Min 挑大的 (kg/cm2);流量 = Peak / Min 挑大的 (LPM)
+    public static PdfDrawing FromForm(SgForm f)
+    {
+        PdfDrawing d = new PdfDrawing();
+        d.FileName = f.FileName;
+        d.Tool = f.Tool.Length > 0 ? f.Tool : f.Pick("EQ Name", "LOCATION_ID");
+        d.Odd = f.Pick("MiCAP ODD", "ODD");
+        d.Dept = f.Pick("Area", "AREA/DEPT");
+        d.Eq = f.Pick("Phase", "PHASE/EQ(K)");
+        d.Pos = f.Pick("\u67f1\u4f4d");
+        d.Bay = f.Pick("Bay ID", "BAY\u4f4d");
+        d.Micap = f.Pick("Micap_id", "MICAP_ID");
+        string loc = f.Pick("Location");
+        if (loc.Length == 0) loc = Regex.Replace(f.Pick("\u5340\u57df"), "\u5340$", "");
+        string[] lp = loc.Split(new char[] { ' ', '/' }, StringSplitOptions.RemoveEmptyEntries);
+        d.AreaCode = lp.Length > 0 ? lp[0] : "";
+        d.Floor = f.Pick("Floor");
+        if (d.Floor.Length == 0 && lp.Length > 1 && Regex.IsMatch(lp[1], @"^L\d+$", RegexOptions.IgnoreCase)) d.Floor = lp[1];
+        Dictionary<string, PdfGroup> byKey = new Dictionary<string, PdfGroup>();
+        Dictionary<PdfGroup, List<string>> names = new Dictionary<PdfGroup, List<string>>();
+        int uniq = 0;
+        foreach (FormRow w in f.Rows)
+        {
+            if (w.Gas.Trim().Length == 0) continue;
+            string key = w.TakeOff.Trim().Length > 0 ? w.TakeOff.Trim().ToUpperInvariant() + "|" + w.Gas.Trim().ToUpperInvariant() : "#" + (uniq++);
+            PdfGroup g;
+            string comp = Regex.Replace(w.Component ?? "", @"\s+", " ").Trim();
+            string pf = w.Pressure + "/" + w.Flow;
+            if (!byKey.TryGetValue(key, out g))
+            {
+                g = new PdfGroup(); g.Gas = GasAlias(w.Gas); g.PipeSize = w.Size.Trim().Length > 0 ? w.Size.Trim() + "\"" : "";
+                g.Code = w.TakeOff.Trim(); g.ChamberId = w.TpocShort.Length > 0 ? w.TpocShort : w.Tpoc;
+                g.Pressure = w.Pressure; g.Flow = w.Flow; g.Floor = FloorLabel(w.Floor);
+                byKey[key] = g; names[g] = new List<string>(); d.Groups.Add(g);
+            }
+            else if (pf != g.PF && pf != "/" && !(g.PFAlt.Length > 0 && ("," + g.PFAlt.Replace(" ", "") + ",").Contains("," + pf + ",")))
+                g.PFAlt = g.PFAlt.Length > 0 ? g.PFAlt + ", " + pf : pf;
+            if (comp.Length > 0 && !names[g].Contains(comp)) names[g].Add(comp);
+        }
+        foreach (PdfGroup g in d.Groups) g.Chamber = MergeChambers(names[g]);
+        foreach (FormRow w in f.Lds)            // LDS 分頁的氣體 (例如 SiCl4) 也是單線圖上的氣源點
+        {
+            if (w.Gas.Trim().Length == 0) continue;
+            PdfGroup g = new PdfGroup(); g.Gas = GasAlias(w.Gas); g.PipeSize = w.Size.Trim().Length > 0 ? w.Size.Trim() + "\"" : "";
+            g.Code = w.TpocShort; g.ChamberId = w.TpocShort; g.Pressure = w.Pressure; g.Flow = w.Flow; g.Floor = FloorLabel(w.Floor);
+            g.Chamber = Regex.Replace(w.Component ?? "", @"\s+", " ").Trim();
+            d.Groups.Add(g);
+        }
+        if (d.Groups.Count == 0) throw new Exception("SG 分頁沒有可用的氣體資料。");
+        return d;
+    }
+
+    // 表單樓層 L50 → 單線圖樓層 5F;L40 → 4F
+    static string FloorLabel(string floor)
+    {
+        Match m = Regex.Match((floor ?? "").Trim(), @"^L(\d+)$", RegexOptions.IgnoreCase);
+        if (!m.Success) return "";
+        int n = int.Parse(m.Groups[1].Value);
+        return (n % 10 == 0 ? n / 10 : n) + "F";
+    }
+
     // 圖面上的氣體名稱 → Book 裡的名稱
     public static string GasAlias(string g)
     {
@@ -1422,7 +1484,7 @@ class PdfDrawing
     }
 
     // 開Tee有多個腔體:CH-A、CH-B、CH-C → CH-A,B,C
-    static string MergeChambers(List<string> names)
+    public static string MergeChambers(List<string> names)
     {
         if (names.Count == 0) return "";
         if (names.Count == 1) return names[0];
@@ -1914,7 +1976,7 @@ class TabControlEx : TabControl
 // 拖放卡片:拖 PDF 進視窗,或點一下選擇檔案
 class DropCard : Control
 {
-    public string Title = "拖曳單線圖 PDF 到這裡,或點擊選擇", Hint = "PDF 單線圖 (讀取 Special Gas 區域)", FileName = "", Badge = "PDF", DoneHint = "已匯入,可再拖入或點擊更換檔案";
+    public string Title = "拖曳 TUMs xlsx 到這裡,或點擊選擇", Hint = "TUMs xlsx (讀取 SG 分頁)", FileName = "", Badge = "XLS", DoneHint = "已匯入,可再拖入或點擊更換檔案";
     bool hover;
     public DropCard()
     {
@@ -2014,7 +2076,7 @@ class StepBar : Control
 class FormRow
 {
     public int Row;
-    public string Gas = "", Tpoc = "", TpocShort = "", Component = "", Unit = "", Size = "", TakeOff = "";
+    public string Gas = "", Tpoc = "", TpocShort = "", Component = "", Unit = "", Size = "", TakeOff = "", Floor = "";
     public string Pressure = "", Flow = "";          // 已換算成 kg/cm2、LPM 的文字
     public double P = double.NaN, F = double.NaN;
 }
@@ -2024,6 +2086,7 @@ class SgForm
     public string FileName = "", Tool = "", Path = "";
     public int TakeCol;
     public List<FormRow> Rows = new List<FormRow>();
+    public List<FormRow> Lds = new List<FormRow>();      // LDS 分頁 (單線圖上也會畫成氣源點,例如 SiCl4)
     public Dictionary<string, string> Info = new Dictionary<string, string>();     // 圖框 / Component 頁的「標籤 -> 內容」 (標籤已正規化)
     public string Pick(params string[] keys)
     {
@@ -2158,6 +2221,7 @@ class SgForm
         if (u.Contains("kpa")) return v * 0.0101972;
         if (u.Contains("bar")) return v * 1.01972;
         if (u.Contains("psi")) return v * 0.070307;
+        if (u.Contains("pa") && !u.Contains("kpa") && !u.Contains("mpa")) return v * 0.0000101972;
         return v;
     }
 
@@ -2166,6 +2230,8 @@ class SgForm
         string u = N(unit);
         if (u.Contains("sccm") || u.Contains("ccm")) return v / 1000.0;
         if (u.Contains("cmh") || u.Contains("m3h")) return v * 1000.0 / 60.0;
+        if (u.Contains("slm") || u.Contains("lpm") || u.Contains("lmin")) return v;
+        if (u == "ml" || u.Contains("mlmin") || u.Contains("cc")) return v / 1000.0;
         return v;
     }
 
@@ -2414,6 +2480,57 @@ class SgForm
     static void WU16(System.IO.Stream s, int v) { s.WriteByte((byte)(v & 0xFF)); s.WriteByte((byte)((v >> 8) & 0xFF)); }
     static void WU32(System.IO.Stream s, uint v) { WU16(s, (int)(v & 0xFFFF)); WU16(s, (int)(v >> 16)); }
 
+    // LDS 分頁:A 欄 Component、D 欄 Gas_Category、J 欄 TPOC;右半邊 (Mainframe) 的 Component、壓力 Max/Min/Unit、流量 Peak/Min/Unit
+    static void ReadLds(Dictionary<string, byte[]> z, List<string> ss, SgForm f)
+    {
+        Dictionary<long, string> ld = ReadSheet(z, ss, "LDS");
+        if (ld == null) return;
+        int cComp = 0, cMain = 0, cFloor = 0, cGas = 0, cTpoc = 0, cSize = 0, cPmax = 0, cFpk = 0;
+        for (int c = 1; c <= 40; c++)
+        {
+            string h = N(Get(ld, 2, c));
+            if (h == "component") { if (cComp == 0) cComp = c; else if (cMain == 0) cMain = c; }
+            else if (h == "floor" && cFloor == 0) cFloor = c;
+            else if (h == "gascategory" && cGas == 0) cGas = c;
+            else if (h == "tpocnumber" && cTpoc == 0) cTpoc = c;
+            else if (h == "connectionsizeod" && cSize == 0) cSize = c;
+            else if (h == "pressuremax") cPmax = c;
+            else if (h == "flowpeak") cFpk = c;
+        }
+        if (cGas == 0) return;
+        int blank = 0;
+        for (int r = 3; r <= 400 && blank < 5; r++)
+        {
+            string gas = Get(ld, r, cGas), tp = cTpoc > 0 ? Get(ld, r, cTpoc) : "";
+            if (gas.Length == 0 && tp.Length == 0) { blank++; continue; }
+            blank = 0;
+            FormRow w = new FormRow();
+            w.Row = r; w.Gas = gas; w.Tpoc = tp;
+            w.Component = cMain > 0 && Get(ld, r, cMain).Length > 0 ? Get(ld, r, cMain) : (cComp > 0 ? Get(ld, r, cComp) : "");
+            w.Floor = cFloor > 0 ? Get(ld, r, cFloor) : "";
+            w.Size = cSize > 0 ? Get(ld, r, cSize) : "";
+            string t = tp;
+            if (f.Tool.Length > 0 && t.StartsWith(f.Tool + "-", StringComparison.OrdinalIgnoreCase)) t = t.Substring(f.Tool.Length + 1);
+            else if (t.IndexOf('-') > 0 && Regex.IsMatch(t, @"^[A-Za-z0-9]+-[A-Za-z]{2}\d+-")) t = t.Substring(t.IndexOf('-') + 1);
+            w.TpocShort = t;
+            if (cPmax > 0)
+            {
+                double p1 = Num(Get(ld, r, cPmax)), p2 = Num(Get(ld, r, cPmax + 1)); string pu = Get(ld, r, cPmax + 2);
+                double a1 = double.IsNaN(p1) ? double.NaN : PressureKg(p1, pu), a2 = double.IsNaN(p2) ? double.NaN : PressureKg(p2, pu);
+                double pv = double.IsNaN(a1) ? a2 : (double.IsNaN(a2) ? a1 : Math.Max(a1, a2));
+                if (!double.IsNaN(pv)) { w.P = Math.Round(pv, 2); w.Pressure = Fmt(w.P); }
+            }
+            if (cFpk > 0)
+            {
+                double f1 = Num(Get(ld, r, cFpk)), f2 = Num(Get(ld, r, cFpk + 1)); string fu = Get(ld, r, cFpk + 2);
+                double b1 = double.IsNaN(f1) ? double.NaN : FlowLpm(f1, fu), b2 = double.IsNaN(f2) ? double.NaN : FlowLpm(f2, fu);
+                double fv = double.IsNaN(b1) ? b2 : (double.IsNaN(b2) ? b1 : Math.Max(b1, b2));
+                if (!double.IsNaN(fv)) { w.F = Math.Round(fv, 2); w.Flow = Fmt(w.F); }
+            }
+            f.Lds.Add(w);
+        }
+    }
+
     public static SgForm Load(string path)
     {
         Dictionary<string, byte[]> z = ReadZip(path);
@@ -2459,7 +2576,7 @@ class SgForm
                 for (int c = 1; c <= 20; c++)
                     if (N(Get(comp, r, c)) == "eqname") { f.Tool = Get(comp, r, c + 1); break; }
 
-        int cGas = 0, cComp = 0, cUnit = 0, cTpoc = 0, cP = 0, cF = 0, cSize = 0, cTake = 0;
+        int cGas = 0, cComp = 0, cUnit = 0, cTpoc = 0, cP = 0, cF = 0, cSize = 0, cTake = 0, cFloor = 0;
         for (int r = 1; r <= 2; r++)
             for (int c = 1; c <= 60; c++)
             {
@@ -2472,6 +2589,7 @@ class SgForm
                 else if (h == "flow") cF = c;
                 else if (h == "sizeod") cSize = c;
                 else if (h == "takeoffno") cTake = c;
+                else if (h == "floor" && cFloor == 0) cFloor = c;
             }
         if (cGas == 0) throw new Exception("SG 分頁找不到 Gas_Category 欄。");
         if (cTake == 0) throw new Exception("SG 分頁找不到 Take_Off_No 欄。");
@@ -2487,23 +2605,31 @@ class SgForm
             w.Component = cComp > 0 ? Get(sg, r, cComp) : "";
             w.Unit = cUnit > 0 ? Get(sg, r, cUnit) : "";
             w.Size = cSize > 0 ? Get(sg, r, cSize) : "";
+            w.Floor = cFloor > 0 ? Get(sg, r, cFloor) : "";
             string t = tp;
             if (f.Tool.Length > 0 && t.StartsWith(f.Tool + "-", StringComparison.OrdinalIgnoreCase)) t = t.Substring(f.Tool.Length + 1);
             else if (t.IndexOf('-') > 0 && Regex.IsMatch(t, @"^[A-Za-z0-9]+-[A-Za-z]{2}\d+-")) t = t.Substring(t.IndexOf('-') + 1);
             w.TpocShort = t;
             if (cP > 0)
             {
-                double pv = Num(Get(sg, r, cP));
-                if (!double.IsNaN(pv)) { w.P = Math.Round(PressureKg(pv, Get(sg, r, cP + 2)), 2); w.Pressure = Fmt(w.P); }
+                // Pressure 的 Max、Min 挑數字大的,換算成 kg/cm2
+                double p1 = Num(Get(sg, r, cP)), p2 = Num(Get(sg, r, cP + 1)); string pu = Get(sg, r, cP + 2);
+                double pk1 = double.IsNaN(p1) ? double.NaN : PressureKg(p1, pu), pk2 = double.IsNaN(p2) ? double.NaN : PressureKg(p2, pu);
+                double pv = double.IsNaN(pk1) ? pk2 : (double.IsNaN(pk2) ? pk1 : Math.Max(pk1, pk2));
+                if (!double.IsNaN(pv)) { w.P = Math.Round(pv, 2); w.Pressure = Fmt(w.P); }
             }
             if (cF > 0)
             {
-                double fv = Num(Get(sg, r, cF));
-                if (!double.IsNaN(fv)) { w.F = Math.Round(FlowLpm(fv, Get(sg, r, cF + 2)), 2); w.Flow = Fmt(w.F); }
+                // Flow 的 Peak、Min 挑數字大的,換算成 LPM
+                double f1 = Num(Get(sg, r, cF)), f2 = Num(Get(sg, r, cF + 1)); string fu = Get(sg, r, cF + 2);
+                double fl1 = double.IsNaN(f1) ? double.NaN : FlowLpm(f1, fu), fl2 = double.IsNaN(f2) ? double.NaN : FlowLpm(f2, fu);
+                double fv = double.IsNaN(fl1) ? fl2 : (double.IsNaN(fl2) ? fl1 : Math.Max(fl1, fl2));
+                if (!double.IsNaN(fv)) { w.F = Math.Round(fv, 2); w.Flow = Fmt(w.F); }
             }
             f.Rows.Add(w);
         }
         if (f.Rows.Count == 0) throw new Exception("SG 分頁沒有資料列 (從第 3 列開始)。");
+        try { ReadLds(z, ss, f); } catch (Exception) { }
         return f;
     }
 }
@@ -3752,7 +3878,7 @@ class MainForm : Form
     Label lblPipe;
     const string NoChange = "(不變更)";
     const string DefaultSupply = "預排";   // 自動填寫分頁 Supply Status 的預設值
-    const string AppVersion = "B 2.26";     // 版本顯示 (視窗右上角),改版時修改這裡
+    const string AppVersion = "B 2.27";     // 版本顯示 (視窗右上角),改版時修改這裡
     TextBox tbToolQ, tbSupDate, tbSupTools;
     PdfDrawing pdf;                 // 匯入的單線圖
     List<string> pdfGases;          // 單線圖上的氣體 (GAS Name 只能選這些;null = 不限制)
@@ -4740,7 +4866,7 @@ class MainForm : Form
         p.Controls.Add(clr);
         p.Controls.Add(new Label
         {
-            Text = "可直接把 PDF 拖進這個視窗匯入。匯入後會自動:\n1. 圖框的 TOOL ID 填入「自動填寫」的 Source /Tool Code,ODD 填入 ODD Date。\n2. 「篩選」頁的 VMB Area 預設為圖框的「區域/樓層」(可手動改選),並自動篩選 Supply Status 為空。\n3. GAS Name 只能選「Special Gas」區域上的氣體。\n4. 選好氣體後,「自動填寫」會帶入該氣體的壓力/流量。",
+            Text = "可直接把 TUMs xlsx 拖進這個視窗匯入 (用 SG、LDS 分頁辨識氣體)。匯入後會自動:\n1. EQ Name 填入「自動填寫」的 Source /Tool Code,MiCAP ODD 填入 ODD Date。\n2. 「篩選」頁的 VMB Area 預設為「Location/Floor」(可手動改選),並自動篩選 Supply Status 為空。\n3. GAS Name 只能選 TUMs 上有的氣體。\n4. 選好氣體後,「自動填寫」會帶入壓力 (Max/Min 取大,kg/cm2)、流量 (Peak/Min 取大,LPM);同一個 Take_Off_No 的多個 Tool Chamber 合併成 CH-A,B,C。",
             Location = new Point(12, 404), Size = new Size(378, 118), ForeColor = Color.DimGray, Font = new Font("Microsoft JhengHei UI", 8.5f)
         });
     }
@@ -4810,7 +4936,7 @@ class MainForm : Form
         }
         catch (Exception) { }
         try { DragFinish(hDrop); } catch (Exception) { }
-        if (files.Count == 0) { SetStatus(false, "請拖入 PDF (單線圖) 或 xlsx (Book、表單)。"); return; }
+        if (files.Count == 0) { SetStatus(false, "請拖入 TUMs xlsx (單線圖)、Book 或其他 xlsx。"); return; }
         BeginInvoke(new MethodInvoker(delegate
         {
             foreach (string ff in files)
@@ -4858,14 +4984,24 @@ class MainForm : Form
     {
         if (path == null)
         {
-            using (OpenFileDialog dlg = new OpenFileDialog { Filter = "單線圖 PDF (*.pdf)|*.pdf", Title = "選擇單線圖" })
+            using (OpenFileDialog dlg = new OpenFileDialog { Filter = "TUMs xlsx 或單線圖 PDF (*.xlsx;*.xlsm;*.pdf)|*.xlsx;*.xlsm;*.pdf", Title = "選擇 TUMs xlsx (或單線圖 PDF)" })
             {
                 if (dlg.ShowDialog(this) != DialogResult.OK) return;
                 path = dlg.FileName;
             }
         }
         PdfDrawing d;
-        try { d = PdfDrawing.Load(path); }
+        try
+        {
+            if (path.EndsWith(".pdf", StringComparison.OrdinalIgnoreCase)) d = PdfDrawing.Load(path);
+            else
+            {
+                // TUMs xlsx:同時當作表單讀入 (表單填入頁可直接使用)
+                SgForm f = SgForm.Load(path);
+                form = f; formCard.FileName = f.FileName; formCard.Invalidate();
+                d = PdfDrawing.FromForm(f);
+            }
+        }
         catch (Exception ex) { SetStatus(false, "讀取單線圖失敗:" + ex.Message); return; }
         pdf = d; lastFlowKey = ""; chamIdx.Clear();
         lvPdf.Items.Clear();
@@ -5738,7 +5874,8 @@ class MainForm : Form
         if (!isForm) { try { isUsage = UsageFile.LooksLikeUsage(path); } catch (Exception) { } }
         bool isSupply = false;
         if (!isForm && !isUsage) { try { isSupply = SupplyFile.LooksLike(path); } catch (Exception) { } }
-        if (isForm) ImportForm(path); else if (isUsage) ImportUsage(path); else if (isSupply) ImportSupply(path); else ImportBook(path);
+        if (isForm && tabs.SelectedIndex == 0) ImportPdf(path);          // 單線圖頁:TUMs xlsx 就是單線圖的辨識來源
+        else if (isForm) ImportForm(path); else if (isUsage) ImportUsage(path); else if (isSupply) ImportSupply(path); else ImportBook(path);
     }
 
     static bool GasEq(string a, string b)
@@ -5818,7 +5955,7 @@ class MainForm : Form
             StringBuilder d = new StringBuilder();
             d.AppendLine("TPOC " + f.TpocShort + "    氣體 表單:" + f.Gas + (g != null ? " / 圖:" + g.Gas : ""));
             bool diagOk = true;
-            if (pdf == null) { c.Status = "缺圖"; diagOk = false; d.AppendLine("尚未匯入單線圖 PDF,無法對比紅框位置。"); }
+            if (pdf == null) { c.Status = "缺圖"; diagOk = false; d.AppendLine("尚未匯入單線圖 (TUMs xlsx),無法對比紅框位置。"); }
             else if (g == null) { c.Status = "圖上無"; diagOk = false; d.AppendLine("單線圖上找不到這個 TPOC (紅框位置) / 氣體。"); }
             else
             {
@@ -5885,7 +6022,7 @@ class MainForm : Form
         if (pdf != null && form.Tool.Length > 0 && pdf.Tool.Length > 0 && K(form.Tool) != K(pdf.Tool)) info += "\n注意:表單機台和單線圖機台不同!";
         lblFormInfo.Text = info;
         lblFormDetail.Text = "";
-        SetStatus(bad == 0 && pdf != null, pdf == null ? "已讀取表單 SG " + form.Rows.Count + " 筆;請再匯入單線圖 PDF 才能對比。" : "對比完成:一致 " + ok + "、有差異 " + bad + ",可寫入 " + wr + " 筆。" + (bookNote.Length > 0 ? bookNote : ""));
+        SetStatus(bad == 0 && pdf != null, pdf == null ? "已讀取表單 SG " + form.Rows.Count + " 筆;請再匯入單線圖才能對比。" : "對比完成:一致 " + ok + "、有差異 " + bad + ",可寫入 " + wr + " 筆。" + (bookNote.Length > 0 ? bookNote : ""));
     }
 
     void ShowFormDetail()
@@ -5908,7 +6045,7 @@ class MainForm : Form
             foreach (CmpRow c in cmp) { int v; cnt.TryGetValue(c.Status, out v); cnt[c.Status] = v + 1; }
             StringBuilder sb = new StringBuilder();
             foreach (KeyValuePair<string, int> kv in cnt) sb.Append(kv.Key + " " + kv.Value + " 筆  ");
-            string why = pdf == null ? "尚未匯入單線圖 PDF,請先到「單線圖」頁匯入。" : sb.ToString().Trim() + "。";
+            string why = pdf == null ? "尚未匯入單線圖,請先到「單線圖」頁匯入。" : sb.ToString().Trim() + "。";
             SetStatus(false, "沒有可寫入的列 (Book 裡要有這台機台、同氣體的點位)。目前:" + why
                 + (lvForm.SelectedItems.Count > 0 ? "你選的那列不可寫,請選別列或取消選取。" : ""));
             StringBuilder mb = new StringBuilder("沒有可以寫入 Take_Off_No 的列。\n\n" + why + "\n");

@@ -182,3 +182,6 @@
 
 ## 2.26
 - 暫時鎖定 A3 / A3-2 Book 的「預排 → 供氣中」(只開放 A1A2)。
+
+## 2.27
+- 單線圖辨識改用 TUMs xlsx (SG、LDS 分頁):壓力 Max/Min 取大換算 kg/cm2、流量 Peak/Min 取大換算 LPM;同一個 Take_Off_No 的多個 Tool Chamber 合併成 CH-A,B,C。PDF 仍可匯入。
