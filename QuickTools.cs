@@ -11,7 +11,7 @@ using System.Windows.Forms;
 [assembly: AssemblyTitle("Quick book")]
 [assembly: AssemblyProduct("Quick book")]
 [assembly: AssemblyDescription("Excel 輔助工具:VMB 點位的篩選、填寫與整理")]
-[assembly: AssemblyVersion("2.32.0.0")]
+[assembly: AssemblyVersion("2.33.0.0")]
 
 // ===== 以晚期繫結 (late binding) 控制執行中的 Excel,不需要安裝任何元件 =====
 static class Xl
@@ -3921,7 +3921,7 @@ class MainForm : Form
     Label lblPipe;
     const string NoChange = "(不變更)";
     const string DefaultSupply = "預排";   // 自動填寫分頁 Supply Status 的預設值
-    const string AppVersion = "B 2.32";     // 版本顯示 (視窗右上角),改版時修改這裡
+    const string AppVersion = "B 2.33";     // 版本顯示 (視窗右上角),改版時修改這裡
     TextBox tbToolQ, tbSupDate, tbSupTools;
     PdfDrawing pdf;                 // 匯入的單線圖
     List<string> pdfGases;          // 單線圖上的氣體 (GAS Name 只能選這些;null = 不限制)
@@ -5048,7 +5048,7 @@ class MainForm : Form
             }
         }
         catch (Exception ex) { SetStatus(false, "讀取單線圖失敗:" + ex.Message); return; }
-        pdf = d; lastFlowKey = ""; chamIdx.Clear(); fillDone = false; autoGas = true;
+        pdf = d; try { UpdateMailPreview(); } catch (Exception) { } lastFlowKey = ""; chamIdx.Clear(); fillDone = false; autoGas = true;
         lvPdf.Items.Clear();
         foreach (PdfGroup g in d.Groups)
             lvPdf.Items.Add(new ListViewItem(new string[] { g.Gas, g.PipeSize, g.Code, g.PF + (g.PFAlt.Length > 0 ? " (另有 " + g.PFAlt + ")" : ""), g.ChamberId }));
@@ -5616,10 +5616,21 @@ class MainForm : Form
     // 信件資料:這次篩選讀到的 Excel 優先,不足的由匯入的表單 (圖框)、單線圖補
     class MailData { public string Micap = "", Tool = "", Pos = "", Bay = "", Odd = "", Area = "", Dept = "", Book = "", Sched = "", Src = ""; }
 
+    string TumsTool()
+    {
+        string t = "";
+        if (form != null) { t = form.Pick("LOCATION_ID", "EQ Name"); if (t.Length == 0) t = form.Tool; }
+        if (t.Length == 0 && pdf != null) t = pdf.Tool;
+        return t ?? "";
+    }
+
     MailData GetMailData()
     {
         MailData m = new MailData();
         PtsInfo px = PickPtsInfo();
+        string tumsTool = TumsTool();
+        // 匯入 TUMs 表後,篩選結果裡沒選取、而且不是同一台機台的 Excel 資料就不用,改用 TUMs 表的資料
+        if (px != null && tumsTool.Length > 0 && K(px.Tool) != K(tumsTool) && !(lvPts != null && lvPts.SelectedItems.Count > 0)) px = null;
         if (px != null)
         {
             m.Tool = px.Tool; m.Micap = px.Micap; m.Pos = px.Pos; m.Odd = px.Odd; m.Dept = px.Dept; m.Area = px.Area; m.Sched = px.Sched;
@@ -5633,6 +5644,7 @@ class MainForm : Form
             else if (m.Bay.Length == 0 && string.Equals(m.Tool, form.Pick("LOCATION_ID", "EQ Name"), StringComparison.OrdinalIgnoreCase)) m.Bay = form.Pick("BAY\u4f4d", "Bay ID");
             if (m.Odd.Length == 0) m.Odd = form.Pick("\u6703\u52d8\u65e5\u671f", "MiCAP ODD");
             if (m.Area.Length == 0) m.Area = form.Pick("\u5340\u57df", "Location");
+            if (m.Area.Length == 0) { Match am = Regex.Match(form.Pick("\u5340\u57df/\u6a13\u5c64"), @"^[A-Za-z]\d+(?:-\d+[A-Za-z]?)?"); if (am.Success) m.Area = am.Value; }
             if (m.Dept.Length == 0) m.Dept = form.Pick("AREA/DEPT", "Area");
             if (m.Src.Length == 0) m.Src = "表單";
         }
@@ -5746,8 +5758,11 @@ class MainForm : Form
 
     void CopyMailText(bool subjectOnly)
     {
-        if (ptsInfo.Count == 0)                                    // 還沒篩選過:用表單/單線圖的機台自動去 Excel 找
+        string tt = TumsTool(); bool match = false;
+        foreach (PtsInfo q in ptsInfo) if (K(q.Tool) == K(tt)) match = true;
+        if (ptsInfo.Count == 0 || (tt.Length > 0 && !match))        // 還沒篩選過 (或篩選的不是 TUMs 這台):用表單/單線圖的機台自動去 Excel 找
         {
+            ptsInfo.Clear();
             string t0 = form != null ? form.Pick("LOCATION_ID", "EQ Name") : "";
             if (t0.Length == 0 && form != null) t0 = form.Tool;
             if (t0.Length == 0 && pdf != null) t0 = pdf.Tool;
