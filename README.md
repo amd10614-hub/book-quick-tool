@@ -206,3 +206,6 @@
 
 ## 2.33
 - Mail 資訊:匯入 TUMs 表後,機台碼/Micap/柱位/Bay/ODD/DEPT/區域 以 TUMs 表為準補齊;篩選結果不是 TUMs 這台時不再沿用,複製時自動去 Excel 找 TUMs 這台。
+
+## 2.34
+- A3 / A3-2 區:同一組有多個腔體 (PM1,2,3 / CH-A,B,C-L1) 時,自動勾「開Tee」、數量=腔體數、每格各填一個腔體;Tool Chamber 合併寫法 PM1,2,3。

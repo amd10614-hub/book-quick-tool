@@ -11,7 +11,7 @@ using System.Windows.Forms;
 [assembly: AssemblyTitle("Quick book")]
 [assembly: AssemblyProduct("Quick book")]
 [assembly: AssemblyDescription("Excel 輔助工具:VMB 點位的篩選、填寫與整理")]
-[assembly: AssemblyVersion("2.33.0.0")]
+[assembly: AssemblyVersion("2.34.0.0")]
 
 // ===== 以晚期繫結 (late binding) 控制執行中的 Excel,不需要安裝任何元件 =====
 static class Xl
@@ -740,6 +740,7 @@ class PdfRun { public double X, Y, Size; public string Text = ""; }
 class PdfGroup
 {
     public string Gas = "", PipeSize = "", Code = "", Pressure = "", Flow = "", ChamberId = "", Chamber = "", Floor = "", PFAlt = "";
+    public List<string> ChamberList = new List<string>();      // 合併前每個腔體各自的名稱 (開Tee時每格各填一個)
     public string PF { get { return Pressure.Length > 0 ? Pressure + "/" + Flow : ""; } }
 }
 
@@ -1414,7 +1415,7 @@ class PdfDrawing
                 string cn = Regex.Replace(nm.Text, @"\s+", " ").Trim();
                 if (cn.Length > 0 && !Regex.IsMatch(cn, @"^\d+F$") && !chNames.Contains(cn)) chNames.Add(cn);
             }
-            g.Chamber = MergeChambers(chNames);
+            g.Chamber = MergeChambers(chNames); g.ChamberList = new List<string>(chNames);
             Groups.Add(g);
         }
         if (Groups.Count == 0) throw new Exception("沒有讀到任何氣體 (需要有『氣體名稱 管徑』例如 HF 1/4\" 這一行)。");
@@ -1460,7 +1461,7 @@ class PdfDrawing
                 g.PFAlt = g.PFAlt.Length > 0 ? g.PFAlt + ", " + pf : pf;
             if (comp.Length > 0 && !names[g].Contains(comp)) names[g].Add(comp);
         }
-        foreach (PdfGroup g in d.Groups) g.Chamber = MergeChambers(names[g]);
+        foreach (PdfGroup g in d.Groups) { g.Chamber = MergeChambers(names[g]); g.ChamberList = new List<string>(names[g]); }
         foreach (FormRow w in f.Lds)            // LDS 分頁的氣體 (例如 SiCl4) 也是單線圖上的氣源點
         {
             if (w.Gas.Trim().Length == 0) continue;
@@ -1495,6 +1496,16 @@ class PdfDrawing
     {
         if (names.Count == 0) return "";
         if (names.Count == 1) return names[0];
+        {   // PM1、PM2、PM3 → PM1,2,3
+            string lp = null; List<string> nums = new List<string>(); bool okp = true;
+            foreach (string n in names)
+            {
+                Match pm = Regex.Match(n.Trim(), @"^([A-Za-z]+)(\d+)$");
+                if (!pm.Success || (lp != null && !string.Equals(lp, pm.Groups[1].Value, StringComparison.OrdinalIgnoreCase))) { okp = false; break; }
+                lp = pm.Groups[1].Value; nums.Add(pm.Groups[2].Value);
+            }
+            if (okp && lp != null) return lp + nums[0] + "," + string.Join(",", nums.GetRange(1, nums.Count - 1).ToArray());
+        }
         string prefix = null; List<string> tails = new List<string>();
         foreach (string n in names)
         {
@@ -3921,7 +3932,7 @@ class MainForm : Form
     Label lblPipe;
     const string NoChange = "(不變更)";
     const string DefaultSupply = "預排";   // 自動填寫分頁 Supply Status 的預設值
-    const string AppVersion = "B 2.33";     // 版本顯示 (視窗右上角),改版時修改這裡
+    const string AppVersion = "B 2.34";     // 版本顯示 (視窗右上角),改版時修改這裡
     TextBox tbToolQ, tbSupDate, tbSupTools;
     PdfDrawing pdf;                 // 匯入的單線圖
     List<string> pdfGases;          // 單線圖上的氣體 (GAS Name 只能選這些;null = 不限制)
@@ -5286,6 +5297,24 @@ class MainForm : Form
         SetStatus(true, note + "單線圖上的氣體都已處理完,步驟 3 完成,已跳到「機台點位資訊」。");
     }
 
+    // A3 / A3-2 區:這組有好幾個腔體 (PM1,2,3 或 CH-A,B,C-L1) 就是有開Tee → 自動勾「開Tee」、數量=腔體數、每格各填一個腔體
+    bool teeAuto;
+    void ApplyTeeFromGroup(PdfGroup g)
+    {
+        if (chkTee == null) return;
+        bool a3 = pdf != null && Regex.IsMatch(pdf.AreaCode ?? "", @"^A3", RegexOptions.IgnoreCase);
+        int n = g.ChamberList != null ? g.ChamberList.Count : 0;
+        if (a3 && n >= 2 && n <= 12)
+        {
+            chkTee.Checked = true;
+            numTee.Value = n;
+            RebuildTeeBoxes();
+            for (int k = 0; k < n && k < teeBoxes.Count; k++) teeBoxes[k].Text = g.ChamberList[k];
+            teeAuto = true;
+        }
+        else if (teeAuto) { chkTee.Checked = false; teeAuto = false; }
+    }
+
     // 依「篩選」頁選的氣體,把單線圖上的壓力/流量帶入「自動填寫」
     void ApplyPdfFlow(bool force)
     {
@@ -5314,6 +5343,7 @@ class MainForm : Form
         fb[4].Text = pick.Pressure;
         fb[5].Text = pick.Flow;
         if (pick.Chamber.Length > 0) fb[2].Text = pick.Chamber;
+        try { ApplyTeeFromGroup(pick); } catch (Exception) { }
         SetStatus(true, "單線圖 " + pick.Gas + " " + pick.PipeSize + ":壓力 " + pick.Pressure + " / 流量 " + pick.Flow
             + "(已帶入自動填寫)" + (!byCode && gs.Count > 1 ? "。此氣體在圖上有 " + gs.Count + " 組,現在是第 " + (slot + 1) + " 組:" + pick.Chamber + " (寫入一次後換下一組,寫完 " + gs.Count + " 次換下一種氣體)。" : ""));
     }
