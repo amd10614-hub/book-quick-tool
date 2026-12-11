@@ -11,7 +11,7 @@ using System.Windows.Forms;
 [assembly: AssemblyTitle("Quick book")]
 [assembly: AssemblyProduct("Quick book")]
 [assembly: AssemblyDescription("Excel 輔助工具:VMB 點位的篩選、填寫與整理")]
-[assembly: AssemblyVersion("2.31.0.0")]
+[assembly: AssemblyVersion("2.32.0.0")]
 
 // ===== 以晚期繫結 (late binding) 控制執行中的 Excel,不需要安裝任何元件 =====
 static class Xl
@@ -2054,7 +2054,7 @@ class StepBar : Control
         int w = StepWidth(), cy = Height / 2;
         for (int i = 0; i < Steps.Length; i++)
         {
-            int x = i * w + Ui.P(2) - (i == 1 ? Ui.P(11) : i >= 2 ? Ui.P(30) : 0);      // 第 3、4 步往左移約 0.5cm
+            int x = i * w + Ui.P(2) - (i == 1 ? Ui.P(11) : i >= 2 ? Ui.P(30) - (i == 4 ? Ui.P(19) : 0) : 0);      // 第 3、4 步往左移約 0.5cm
             bool cur = i == Current, done = Done[i];
             if (i > 0)
                 using (Pen lp = new Pen(done || Done[i - 1] ? Ui.Teal : Ui.Line, 2)) g.DrawLine(lp, x - Ui.P(7), cy, x - Ui.P(1), cy);
@@ -3921,7 +3921,7 @@ class MainForm : Form
     Label lblPipe;
     const string NoChange = "(不變更)";
     const string DefaultSupply = "預排";   // 自動填寫分頁 Supply Status 的預設值
-    const string AppVersion = "B 2.31";     // 版本顯示 (視窗右上角),改版時修改這裡
+    const string AppVersion = "B 2.32";     // 版本顯示 (視窗右上角),改版時修改這裡
     TextBox tbToolQ, tbSupDate, tbSupTools;
     PdfDrawing pdf;                 // 匯入的單線圖
     List<string> pdfGases;          // 單線圖上的氣體 (GAS Name 只能選這些;null = 不限制)
@@ -4135,7 +4135,7 @@ class MainForm : Form
         stepBar.Done[0] = pdf != null;
         stepBar.Done[1] = stage1Done;
         stepBar.Done[2] = fillDone;
-        stepBar.Done[3] = false;
+        stepBar.Done[3] = usagePicDone;
         stepBar.Done[4] = form != null;
         stepBar.Invalidate();
     }
@@ -7213,6 +7213,7 @@ class MainForm : Form
     }
 
     // 使用率檔「變更說明」裡這台機台的列 (Date ~ Description) 輸出成圖片,存在使用率檔同資料夾並複製到剪貼簿
+    bool usagePicDone;
     void ExportUsagePicture()
     {
         if (usageFile == null) { SetStatus(false, "請先拖入使用率 xlsx。"); return; }
@@ -7230,6 +7231,7 @@ class MainForm : Form
             bool clip = true; try { Clipboard.SetImage(bmp); } catch (Exception) { clip = false; }
             SetStatus(true, "已輸出使用率圖片:" + path + (clip ? ",並複製到剪貼簿。" : "。(剪貼簿複製失敗)"));
         }
+        usagePicDone = true; tabs.SelectedIndex = 4; RefreshSteps();      // 步驟 4 完成,跳到步驟 5
     }
 
     void ClearFilter()
