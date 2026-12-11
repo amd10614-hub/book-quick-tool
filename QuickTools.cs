@@ -11,7 +11,7 @@ using System.Windows.Forms;
 [assembly: AssemblyTitle("Quick book")]
 [assembly: AssemblyProduct("Quick book")]
 [assembly: AssemblyDescription("Excel 輔助工具:VMB 點位的篩選、填寫與整理")]
-[assembly: AssemblyVersion("2.34.0.0")]
+[assembly: AssemblyVersion("2.35.0.0")]
 
 // ===== 以晚期繫結 (late binding) 控制執行中的 Excel,不需要安裝任何元件 =====
 static class Xl
@@ -230,7 +230,7 @@ class SheetData
 class Cand
 {
     public int Row, Dist = -1;
-    public string Code, Stick;
+    public string Code, Stick, Tool = "";      // Tool = Source /Tool Code (空 = 還沒有機台)
     public Group Grp;
     public bool Single;   // 單獨氣源點 (不在閥箱內)
     public bool NoPos;    // 無法得知是幾柱、數字多少 (例:A2-CO2-L25-2-02-44),不計算差值
@@ -239,8 +239,9 @@ class Cand
     public string Label()
     {
         string d = Dist >= 0 ? "差值 " + Dist : "";
-        if (Stick.Length == 0) return Code + (d.Length > 0 ? "    (" + d + ")" : "");
-        return Stick + "    (" + Code + (d.Length > 0 ? "," + d : "") + ")";
+        string tl = "    [" + (Tool.Length > 0 ? Tool : "空") + "]";
+        if (Stick.Length == 0) return Code + (d.Length > 0 ? "    (" + d + ")" : "") + tl;
+        return Stick + "    (" + Code + (d.Length > 0 ? "," + d : "") + ")" + tl;
     }
 }
 
@@ -3932,7 +3933,7 @@ class MainForm : Form
     Label lblPipe;
     const string NoChange = "(不變更)";
     const string DefaultSupply = "預排";   // 自動填寫分頁 Supply Status 的預設值
-    const string AppVersion = "B 2.34";     // 版本顯示 (視窗右上角),改版時修改這裡
+    const string AppVersion = "B 2.35";     // 版本顯示 (視窗右上角),改版時修改這裡
     TextBox tbToolQ, tbSupDate, tbSupTools;
     PdfDrawing pdf;                 // 匯入的單線圖
     List<string> pdfGases;          // 單線圖上的氣體 (GAS Name 只能選這些;null = 不限制)
@@ -6917,6 +6918,7 @@ class MainForm : Form
         int row = hits[0];
         Cand c = new Cand();
         c.Row = row; c.Code = sd.Cell(row, cCode); c.Stick = sd.Cell(row, cStick);
+        { int cT0; c.Tool = sd.Find("Source /Tool Code", out cT0) ? sd.Cell(row, cT0).Trim() : ""; }
         if (IsForbiddenStick(c.Stick)) { SetStatus(false, "VMBStick「" + c.Stick + "」禁止使用 (VE、V0、V1)。"); return false; }
 
         // 差值:用篩選頁輸入的柱位;沒填就用這一頁的「機台柱位」
@@ -6992,9 +6994,10 @@ class MainForm : Form
         bool hasArea = sd.Find("VMB Area", out cArea), hasGas = sd.Find("GAS Name", out cGas);
         List<Cand> rows = new List<Cand>();
         List<string[]> newAvail = new List<string[]>();
+        int cTl; if (!sd.Find("Source /Tool Code", out cTl)) cTl = 0;
         foreach (int r in matchedRows)
         {
-            Cand c = new Cand(); c.Row = r; c.Code = sd.Cell(r, cCode); c.Stick = sd.Cell(r, cStick);
+            Cand c = new Cand(); c.Row = r; c.Code = sd.Cell(r, cCode); c.Stick = sd.Cell(r, cStick); c.Tool = (cTl > 0 ? sd.Cell(r, cTl) : "").Trim();
             int d0; bool s0;
             c.NoPos = !CodeDist(c.Code, 0, 'a', false, out d0, out s0);
             rows.Add(c);
@@ -7080,9 +7083,10 @@ class MainForm : Form
         Dictionary<string, Group> groups = new Dictionary<string, Group>(StringComparer.OrdinalIgnoreCase);
         List<Group> glist = new List<Group>();
         List<Cand> rows = new List<Cand>();
+        int cTl; if (!sd.Find("Source /Tool Code", out cTl)) cTl = 0;
         foreach (int r in matchedRows)
         {
-            Cand c = new Cand(); c.Row = r; c.Code = sd.Cell(r, cCode); c.Stick = sd.Cell(r, cStick);
+            Cand c = new Cand(); c.Row = r; c.Code = sd.Cell(r, cCode); c.Stick = sd.Cell(r, cStick); c.Tool = (cTl > 0 ? sd.Cell(r, cTl) : "").Trim();
             int dd; bool single;
             bool parsed = CodeDist(c.Code, pn, pl, hasPos, out dd, out single);
             c.Single = parsed && single;
