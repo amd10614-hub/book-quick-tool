@@ -11,7 +11,7 @@ using System.Windows.Forms;
 [assembly: AssemblyTitle("Quick book")]
 [assembly: AssemblyProduct("Quick book")]
 [assembly: AssemblyDescription("Excel 輔助工具:VMB 點位的篩選、填寫與整理")]
-[assembly: AssemblyVersion("2.30.0.0")]
+[assembly: AssemblyVersion("2.31.0.0")]
 
 // ===== 以晚期繫結 (late binding) 控制執行中的 Excel,不需要安裝任何元件 =====
 static class Xl
@@ -2054,7 +2054,7 @@ class StepBar : Control
         int w = StepWidth(), cy = Height / 2;
         for (int i = 0; i < Steps.Length; i++)
         {
-            int x = i * w + Ui.P(2) - (i == 2 || i == 3 ? Ui.P(19) : 0);      // 第 3、4 步往左移約 0.5cm
+            int x = i * w + Ui.P(2) - (i == 1 ? Ui.P(11) : i >= 2 ? Ui.P(30) : 0);      // 第 3、4 步往左移約 0.5cm
             bool cur = i == Current, done = Done[i];
             if (i > 0)
                 using (Pen lp = new Pen(done || Done[i - 1] ? Ui.Teal : Ui.Line, 2)) g.DrawLine(lp, x - Ui.P(7), cy, x - Ui.P(1), cy);
@@ -3177,12 +3177,16 @@ class UsageFile
                 int col = ColOfRef(ce.GetAttribute("r"));
                 if (col == cTool) t = Text(ce).Trim(); else if (col == cDate) dv = Text(ce);
             }
+            string dvKeep = dv;
             if (rn >= 2 && t.Length > 0)
             {
                 lastRow = Math.Max(lastRow, rn);
                 if (string.Equals(Regex.Replace(t, @"\s", ""), tool, StringComparison.OrdinalIgnoreCase))
                 {
                     existRow = rn; already = true; oldGasText = ""; oldLocText = "";
+                    double ser; Match dm = Regex.Match(dvKeep ?? "", @"(\d{4})\s*[/\-.]\s*(\d{1,2})\s*[/\-.]\s*(\d{1,2})");
+                    if (dm.Success) { try { date = new DateTime(int.Parse(dm.Groups[1].Value), int.Parse(dm.Groups[2].Value), int.Parse(dm.Groups[3].Value)); } catch (Exception) { } }
+                    else if (double.TryParse((dvKeep ?? "").Trim(), NumberStyles.Float, CultureInfo.InvariantCulture, out ser) && ser > 30000 && ser < 80000) date = new DateTime(1899, 12, 30).AddDays(Math.Floor(ser));
                     foreach (System.Xml.XmlNode cn in re.ChildNodes)
                     {
                         System.Xml.XmlElement ce = cn as System.Xml.XmlElement;
@@ -3246,7 +3250,7 @@ class UsageFile
             if (kind == "date") { e.Num = Serial(date); e.New = date.ToString(dfmt, CultureInfo.InvariantCulture); }
             edits.Add(e);
         };
-        addText(cDate, "Date", "", "date");
+        if (existRow == 0) addText(cDate, "Date", "", "date");      // 使用率裡已有的機台:沿用舊的排點日期
         addText(cTool, "Tool Code", tool, "text");
         addText(cGas, "Gas Type", gasType, "text");
         addText(cLoc, "Location", location, "text");
@@ -3917,7 +3921,7 @@ class MainForm : Form
     Label lblPipe;
     const string NoChange = "(不變更)";
     const string DefaultSupply = "預排";   // 自動填寫分頁 Supply Status 的預設值
-    const string AppVersion = "B 2.30";     // 版本顯示 (視窗右上角),改版時修改這裡
+    const string AppVersion = "B 2.31";     // 版本顯示 (視窗右上角),改版時修改這裡
     TextBox tbToolQ, tbSupDate, tbSupTools;
     PdfDrawing pdf;                 // 匯入的單線圖
     List<string> pdfGases;          // 單線圖上的氣體 (GAS Name 只能選這些;null = 不限制)
@@ -5891,21 +5895,21 @@ class MainForm : Form
         string tool = UsageToolCode();
         if (tool.Length == 0) { SetStatus(false, "請在「機台碼」欄輸入機台碼 (或先匯入表單/單線圖)。"); return; }
         DateTime? dt = UsageDate();
-        if (!dt.HasValue) { SetStatus(false, "請在「排點日期」欄輸入日期 (例 2026/12/07)。"); return; }
         DateTime? odd = null;
         try { odd = ParseAnyDate(GetMailData().Odd); } catch (Exception) { }
         UsageFile u;
         try { u = UsageFile.Load(usageFile.Path); }       // 重新讀,避免用到舊內容
         catch (Exception ex) { SetStatus(false, "讀取使用率檔失敗:" + ex.Message); return; }
         string gas, loc; List<string> notes; bool already;
-        List<UsageEdit> edits = u.Plan(tool, bookFile.Rows, dt.Value, odd, out gas, out loc, out notes, out already);
+        List<UsageEdit> edits = u.Plan(tool, bookFile.Rows, dt.HasValue ? dt.Value : DateTime.Today, odd, out gas, out loc, out notes, out already);
+        if (!already && !dt.HasValue) { SetStatus(false, "請在「排點日期」欄輸入日期 (例 2026/12/07)。"); return; }
         if (edits.Count == 0)
         {
             SetStatus(false, "沒有可寫入的內容。" + string.Join(";", notes.ToArray()));
             return;
         }
         StringBuilder sb = new StringBuilder();
-        sb.AppendLine("機台 " + tool + ",排點日期 " + dt.Value.ToString("yyyy/MM/dd") + (odd.HasValue ? ",ODD " + odd.Value.ToString("yyyy/MM/dd") : ",(沒有 ODD,說明用排點日期的年月)"));
+        sb.AppendLine("機台 " + tool + (already ? ",使用率已有這台機台,沿用舊的排點日期" : ",排點日期 " + dt.Value.ToString("yyyy/MM/dd")) + (odd.HasValue ? ",ODD " + odd.Value.ToString("yyyy/MM/dd") : ",(沒有 ODD,說明用排點日期的年月)"));
         sb.AppendLine();
         foreach (UsageEdit e in edits)
         {
