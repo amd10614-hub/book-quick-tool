@@ -11,7 +11,7 @@ using System.Windows.Forms;
 [assembly: AssemblyTitle("Quick book")]
 [assembly: AssemblyProduct("Quick book")]
 [assembly: AssemblyDescription("Excel 輔助工具:VMB 點位的篩選、填寫與整理")]
-[assembly: AssemblyVersion("2.35.0.0")]
+[assembly: AssemblyVersion("2.36.0.0")]
 
 // ===== 以晚期繫結 (late binding) 控制執行中的 Excel,不需要安裝任何元件 =====
 static class Xl
@@ -314,8 +314,8 @@ class RowItem
     public string Key { get { return Stick.Length > 0 ? Code + "-" + Stick : Code; } }
     public override string ToString()
     {
-        string tag = Tool.Length > 0 ? Tool : Supply;
-        return tag.Length > 0 ? Key + "   [" + tag + "]" : Key;
+        string tag = Tool.Length > 0 ? Tool : "空" + (Supply.Length > 0 ? " " + Supply : "");
+        return Key + "   [" + tag + "]";
     }
 }
 
@@ -364,10 +364,10 @@ class SearchCombo
         Cb.Items.Clear();
         Cb.Items.AddRange(hit.ToArray());
         Cb.EndUpdate();
+        Cb.DroppedDown = hit.Count > 0;      // 先展開,再還原文字與游標 (展開時系統會把文字全選,下一個字會蓋掉)
         Cb.Text = t;
         Cb.SelectionStart = sel;
         Cb.SelectionLength = 0;
-        Cb.DroppedDown = hit.Count > 0;
         Cursor.Current = Cursors.Default;
         busy = false;
     }
@@ -642,10 +642,10 @@ class FilterCombo
         }
         prefix = pre;
         Fill(filter, pre.Length == 0);
+        Cb.DroppedDown = Cb.Items.Count > 0;
         Cb.Text = t;
         Cb.SelectionStart = sel;
         Cb.SelectionLength = 0;
-        Cb.DroppedDown = Cb.Items.Count > 0;
         Cursor.Current = Cursors.Default;
         busy = false;
     }
@@ -3933,7 +3933,7 @@ class MainForm : Form
     Label lblPipe;
     const string NoChange = "(不變更)";
     const string DefaultSupply = "預排";   // 自動填寫分頁 Supply Status 的預設值
-    const string AppVersion = "B 2.35";     // 版本顯示 (視窗右上角),改版時修改這裡
+    const string AppVersion = "B 2.36";     // 版本顯示 (視窗右上角),改版時修改這裡
     TextBox tbToolQ, tbSupDate, tbSupTools;
     PdfDrawing pdf;                 // 匯入的單線圖
     List<string> pdfGases;          // 單線圖上的氣體 (GAS Name 只能選這些;null = 不限制)
@@ -6839,10 +6839,10 @@ class MainForm : Form
         string t = cbStick.Text;
         int sel = cbStick.SelectionStart;
         FillStickItems(t.Trim());
+        cbStick.DroppedDown = cbStick.Items.Count > 0;
         cbStick.Text = t;
         cbStick.SelectionStart = sel;
         cbStick.SelectionLength = 0;
-        cbStick.DroppedDown = cbStick.Items.Count > 0;
         Cursor.Current = Cursors.Default;
         stickBusy = false;
         UpdatePipePreview();
