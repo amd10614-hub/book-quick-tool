@@ -11,7 +11,7 @@ using System.Windows.Forms;
 [assembly: AssemblyTitle("Quick book")]
 [assembly: AssemblyProduct("Quick book")]
 [assembly: AssemblyDescription("Excel 輔助工具:VMB 點位的篩選、填寫與整理")]
-[assembly: AssemblyVersion("2.29.0.0")]
+[assembly: AssemblyVersion("2.30.0.0")]
 
 // ===== 以晚期繫結 (late binding) 控制執行中的 Excel,不需要安裝任何元件 =====
 static class Xl
@@ -2054,7 +2054,7 @@ class StepBar : Control
         int w = StepWidth(), cy = Height / 2;
         for (int i = 0; i < Steps.Length; i++)
         {
-            int x = i * w + Ui.P(2);
+            int x = i * w + Ui.P(2) - (i == 2 || i == 3 ? Ui.P(19) : 0);      // 第 3、4 步往左移約 0.5cm
             bool cur = i == Current, done = Done[i];
             if (i > 0)
                 using (Pen lp = new Pen(done || Done[i - 1] ? Ui.Teal : Ui.Line, 2)) g.DrawLine(lp, x - Ui.P(7), cy, x - Ui.P(1), cy);
@@ -3163,7 +3163,7 @@ class UsageFile
         notes = new List<string>(); already = false; gasType = ""; location = "";
         System.Xml.XmlDocument ld = Doc(LogSheet);
         // 變更說明:已有這台機台的列就更新那一列 (「已使用」只加上和舊紀錄的差,不會重複累加)
-        int lastRow = 0, existRow = 0; string oldGasText = "";
+        int lastRow = 0, existRow = 0; string oldGasText = "", oldLocText = "";
         foreach (System.Xml.XmlNode n in SheetDataNode(ld).ChildNodes)
         {
             System.Xml.XmlElement re = n as System.Xml.XmlElement;
@@ -3182,15 +3182,18 @@ class UsageFile
                 lastRow = Math.Max(lastRow, rn);
                 if (string.Equals(Regex.Replace(t, @"\s", ""), tool, StringComparison.OrdinalIgnoreCase))
                 {
-                    existRow = rn; already = true; oldGasText = "";
+                    existRow = rn; already = true; oldGasText = ""; oldLocText = "";
                     foreach (System.Xml.XmlNode cn in re.ChildNodes)
                     {
                         System.Xml.XmlElement ce = cn as System.Xml.XmlElement;
-                        if (ce != null && ColOfRef(ce.GetAttribute("r")) == cGas) oldGasText = Text(ce);
+                        if (ce == null) continue;
+                        int oc = ColOfRef(ce.GetAttribute("r"));
+                        if (oc == cGas) oldGasText = Text(ce); else if (oc == cLoc) oldLocText = Text(ce);
                     }
                 }
             }
         }
+        Dictionary<string, string> oldName = new Dictionary<string, string>();
         Dictionary<string, int> oldLeft = new Dictionary<string, int>();      // 舊紀錄裡每種氣體已經加過幾個 port
         if (existRow > 0)
             foreach (string part in Regex.Split(oldGasText, @"[,\r\n]+"))
@@ -3198,14 +3201,14 @@ class UsageFile
                 string pt = part.Trim(); if (pt.Length == 0) continue;
                 int cnt = 1; Match mm = Regex.Match(pt, @"^(.*?)\s*\*\s*(\d+)$");
                 if (mm.Success) { pt = mm.Groups[1].Value.Trim(); cnt = int.Parse(mm.Groups[2].Value); }
-                int cur; oldLeft.TryGetValue(Kx(pt), out cur); oldLeft[Kx(pt)] = cur + cnt;
+                int cur; oldLeft.TryGetValue(Kx(pt), out cur); oldLeft[Kx(pt)] = cur + cnt; oldName[Kx(pt)] = pt;
             }
 
         // 這台機台在 Book 的點位 (依檔案種類分類)
         Dictionary<string, int> gasCount = new Dictionary<string, int>(); List<string> gasOrder = new List<string>();
         List<string> locs = new List<string>();
         Dictionary<string, int> useCount = new Dictionary<string, int>(); List<string> useOrder = new List<string>();
-        Dictionary<string, string[]> useKey = new Dictionary<string, string[]>();
+        Dictionary<string, string[]> useKey = new Dictionary<string, string[]>(); Dictionary<string, string> useLoc = new Dictionary<string, string>();
         List<string> skipped = new List<string>();
         foreach (BookRow r in rows)
         {
@@ -3221,7 +3224,7 @@ class UsageFile
             gasCount[r.Gas]++;
             if (!ok) continue;
             string key = sheet + "\u0001" + region + "\u0001" + r.Gas;
-            if (!useCount.ContainsKey(key)) { useCount[key] = 0; useOrder.Add(key); useKey[key] = new string[] { sheet, region, r.Gas }; }
+            if (!useCount.ContainsKey(key)) { useCount[key] = 0; useOrder.Add(key); useKey[key] = new string[] { sheet, region, r.Gas }; useLoc[key] = loc; }
             useCount[key]++;
         }
         notes.AddRange(skipped);
@@ -3233,7 +3236,7 @@ class UsageFile
 
         // 變更說明新增一列
         int nr = existRow > 0 ? existRow : lastRow + 1;
-        if (existRow > 0) notes.Add("「" + LogSheet + "」第 " + existRow + " 列已有 " + tool + ",改成更新那一列;「已使用」只加上和舊紀錄的差");
+        if (existRow > 0) notes.Add("「" + LogSheet + "」第 " + existRow + " 列已有 " + tool + ",改成更新那一列;「已使用」只加上和舊紀錄的差,舊紀錄有但 Book 已沒有的氣體會扣掉");
         DateTime o = odd.HasValue ? odd.Value : date;
         string desc = Family == "A1A2" ? "新增機台" : "(預排)(" + o.Year + "/" + o.Month.ToString("00") + "月)新增機台";
         string dfmt = Family == "A1A2" ? "yyyy-MM-dd" : "yyyy/MM/dd";
@@ -3272,7 +3275,36 @@ class UsageFile
             e.Label = k[1] + " " + k[2]; e.Old = hasF ? "=公式" : old; e.New = hasF ? "公式" + (toAdd > 0 ? "+" : "") + toAdd : (ov + toAdd).ToString(CultureInfo.InvariantCulture); e.Num = ov + toAdd;
             edits.Add(e);
         }
-        foreach (KeyValuePair<string, int> kv in oldLeft) if (kv.Value > 0) notes.Add("舊紀錄的氣體 " + kv.Key + " (" + kv.Value + " 個 port) 已不在 Book,「已使用」沒有扣除,請自行確認");
+        // 舊紀錄裡有、但 Book 已經沒有的氣體:把當時加上去的 port 數從「已使用」扣掉
+        List<string> oldLocs = new List<string>();
+        foreach (string ol in Regex.Split(oldLocText ?? "", @"[\r\n]+")) if (ol.Trim().Length > 0) oldLocs.Add(Regex.Replace(ol.Trim(), @"\s+", " "));
+        foreach (KeyValuePair<string, int> kv in new List<KeyValuePair<string, int>>(oldLeft))
+        {
+            if (kv.Value <= 0) continue;
+            string gname = oldName.ContainsKey(kv.Key) ? oldName[kv.Key] : kv.Key;
+            Dictionary<string, string[]> cand = new Dictionary<string, string[]>();
+            foreach (string key in useOrder) if (oldLocs.Count == 0 || oldLocs.Contains(Regex.Replace(useLoc[key], @"\s+", " "))) cand[useKey[key][0] + "\u0001" + useKey[key][1]] = useKey[key];
+            if (cand.Count == 0) foreach (string key in useOrder) cand[useKey[key][0] + "\u0001" + useKey[key][1]] = useKey[key];
+            if (cand.Count != 1) { notes.Add("舊紀錄的氣體 " + gname + " (" + kv.Value + " 個 port) 已不在 Book,但無法判斷要從哪個區域扣除,「已使用」沒有扣除,請自行確認"); continue; }
+            string[] k = null; foreach (string[] v in cand.Values) k = v;
+            if (!sheetNames.Contains(k[0])) { notes.Add("舊紀錄的氣體 " + gname + " 已不在 Book,但使用率檔沒有分頁「" + k[0] + "」,請自行扣除 " + kv.Value + " 個 port"); continue; }
+            UseSheet us = UseInfo(k[0]);
+            string why2; int row2 = us.UsedCol == 0 ? 0 : FindUseRow(us, k[1], gname, out why2);
+            if (row2 == 0) { notes.Add("舊紀錄的氣體 " + gname + " (" + kv.Value + " 個 port) 已不在 Book,但在「" + k[0] + "」找不到「" + k[1] + "」的這個氣體,「已使用」沒有扣除,請自行確認"); continue; }
+            System.Xml.XmlDocument d2 = Doc(k[0]);
+            System.Xml.XmlElement c2 = GetCell(d2, row2, us.UsedCol, false);
+            string old2 = c2 == null ? "" : Text(c2);
+            bool hasF2 = c2 != null && Child(c2, "f") != null;
+            double ov2 = 0;
+            if (!hasF2 && old2.Length > 0 && !double.TryParse(old2, NumberStyles.Float, CultureInfo.InvariantCulture, out ov2)) { notes.Add("「" + k[0] + "」" + ColLetters(us.UsedCol) + row2 + " 的內容「" + old2 + "」不是數字 (舊氣體 " + gname + " 未扣)"); continue; }
+            int sub = kv.Value;
+            if (!hasF2 && ov2 - sub < 0) { sub = (int)Math.Round(ov2); notes.Add("「" + k[0] + "」" + ColLetters(us.UsedCol) + row2 + " 目前只有 " + ov2 + ",舊氣體 " + gname + " 只能扣到 0"); }
+            if (sub == 0 && !hasF2) continue;
+            UsageEdit ee = new UsageEdit(); ee.Sheet = k[0]; ee.Row = row2; ee.Col = us.UsedCol; ee.Cell = ColLetters(us.UsedCol) + row2; ee.Kind = "add"; ee.Add = -sub;
+            ee.Label = k[1] + " " + gname + " (舊紀錄已不在 Book,扣除)"; ee.Old = hasF2 ? "=公式" : old2; ee.New = hasF2 ? "公式-" + sub : (ov2 - sub).ToString(CultureInfo.InvariantCulture); ee.Num = ov2 - sub;
+            edits.Add(ee);
+            oldLeft[kv.Key] = 0;
+        }
         return edits;
     }
 
@@ -3885,7 +3917,7 @@ class MainForm : Form
     Label lblPipe;
     const string NoChange = "(不變更)";
     const string DefaultSupply = "預排";   // 自動填寫分頁 Supply Status 的預設值
-    const string AppVersion = "B 2.29";     // 版本顯示 (視窗右上角),改版時修改這裡
+    const string AppVersion = "B 2.30";     // 版本顯示 (視窗右上角),改版時修改這裡
     TextBox tbToolQ, tbSupDate, tbSupTools;
     PdfDrawing pdf;                 // 匯入的單線圖
     List<string> pdfGases;          // 單線圖上的氣體 (GAS Name 只能選這些;null = 不限制)
@@ -5818,7 +5850,7 @@ class MainForm : Form
         catch (Exception ex) { SetStatus(false, "讀取使用率檔失敗:" + ex.Message); return; }
         usageFile = u;
         usageCard.FileName = u.FileName; usageCard.Invalidate();
-        tabs.SelectedIndex = 4;
+        tabs.SelectedIndex = 3;
         SyncUsageFields();
         lblUsage.Text = "已讀取 (" + u.Family + "),變更說明分頁:" + u.LogSheet;
         SetStatus(true, "已讀取使用率檔 " + u.Family + "。請確認機台碼、排點日期,按「寫入使用率」。");
@@ -5936,7 +5968,7 @@ class MainForm : Form
             else SetStatus(true, "已讀取 Book「" + b.Sheet + "」" + b.Rows.Count + " 個點位。請再拖入已供氣機台。");
             return;
         }
-        tabs.SelectedIndex = 4;
+        tabs.SelectedIndex = 3;
         if (form != null) RunFormCompare();
         else SetStatus(true, "已讀取 Book「" + b.Sheet + "」" + b.Rows.Count + " 個點位。請再拖入表單。");
     }
