@@ -1,2 +1,2 @@
 2.40
-Quick book 2.40.exe
+Quick book.exe

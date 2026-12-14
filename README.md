@@ -229,3 +229,5 @@
 ## 2.40
 - 視窗標題與下載後的檔名都不帶版本 (Quick book.exe);同檔名自動更新會先下載再替換。
 - 圖示的 SG / Book 縮小並置中,四邊留白一致。
+
+- 版本檔改為只放 releases/Quick book.exe (檔名不帶版本),版本號看 version.txt。
