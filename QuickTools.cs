@@ -11,7 +11,7 @@ using System.Windows.Forms;
 [assembly: AssemblyTitle("Quick book")]
 [assembly: AssemblyProduct("Quick book")]
 [assembly: AssemblyDescription("Excel 輔助工具:VMB 點位的篩選、填寫與整理")]
-[assembly: AssemblyVersion("2.40.0.0")]
+[assembly: AssemblyVersion("2.41.0.0")]
 
 // ===== 以晚期繫結 (late binding) 控制執行中的 Excel,不需要安裝任何元件 =====
 static class Xl
@@ -3148,6 +3148,7 @@ class UsageFile
         return us;
     }
 
+    public List<string> RemovedGases = new List<string>();       // 舊紀錄有、但 Book 已沒有的氣體 (取消排點)
     static string Kx(string s) { return Regex.Replace(s ?? "", "[^A-Za-z0-9%]", "").ToUpperInvariant(); }
 
     // 在分頁裡找 (區域, 氣體) 那一列;找不到或有多個近似時回傳 0 並說明原因
@@ -3298,6 +3299,7 @@ class UsageFile
         {
             if (kv.Value <= 0) continue;
             string gname = oldName.ContainsKey(kv.Key) ? oldName[kv.Key] : kv.Key;
+            RemovedGases.Add(gname);
             Dictionary<string, string[]> cand = new Dictionary<string, string[]>();
             foreach (string key in useOrder) if (oldLocs.Count == 0 || oldLocs.Contains(Regex.Replace(useLoc[key], @"\s+", " "))) cand[useKey[key][0] + "\u0001" + useKey[key][1]] = useKey[key];
             if (cand.Count == 0) foreach (string key in useOrder) cand[useKey[key][0] + "\u0001" + useKey[key][1]] = useKey[key];
@@ -3933,7 +3935,7 @@ class MainForm : Form
     Label lblPipe;
     const string NoChange = "(不變更)";
     const string DefaultSupply = "預排";   // 自動填寫分頁 Supply Status 的預設值
-    const string AppVersion = "B 2.40";     // 版本顯示 (視窗右上角),改版時修改這裡
+    const string AppVersion = "B 2.41";     // 版本顯示 (視窗右上角),改版時修改這裡
     TextBox tbToolQ, tbSupDate, tbSupTools;
     PdfDrawing pdf;                 // 匯入的單線圖
     List<string> pdfGases;          // 單線圖上的氣體 (GAS Name 只能選這些;null = 不限制)
@@ -5963,15 +5965,66 @@ class MainForm : Form
             else sb.AppendLine("「" + e.Sheet + "」" + e.Cell + " " + e.Label + ":" + e.New.Replace("\n", " / "));
         }
         if (notes.Count > 0) { sb.AppendLine(); sb.AppendLine("未寫入/注意:"); foreach (string n in notes) sb.AppendLine(" • " + n); }
+        // 取消排點的氣體:TUMs 表單 SG 分頁裡同氣體、已填 Take_Off_No 的列要清除
+        Dictionary<int, string> clr = new Dictionary<int, string>(); List<string> clrTxt = new List<string>();
+        if (u.RemovedGases.Count > 0 && form != null && (form.Tool.Length == 0 || K(form.Tool) == K(tool)))
+            foreach (FormRow fr in form.Rows)
+            {
+                if (fr.TakeOff.Length == 0) continue;
+                foreach (string rg in u.RemovedGases) if (GasEq(fr.Gas, rg)) { clr[fr.Row] = ""; clrTxt.Add("第 " + fr.Row + " 列 " + fr.TpocShort + " " + fr.Gas + " (" + fr.TakeOff + ")"); break; }
+            }
+        if (clr.Count > 0)
+        {
+            sb.AppendLine(); sb.AppendLine("取消排點:TUMs 表單「" + form.FileName + "」SG 分頁的 Take_Off_No 會清除 " + clr.Count + " 列:");
+            int shownC = 0; foreach (string ct in clrTxt) { if (shownC++ >= 10) { sb.AppendLine(" • …"); break; } sb.AppendLine(" • " + ct); }
+        }
+        else if (u.RemovedGases.Count > 0) { sb.AppendLine(); sb.AppendLine("取消排點的氣體 " + string.Join("、", u.RemovedGases.ToArray()) + ":" + (form == null ? "尚未匯入 TUMs 表單,沒有清除任何 port。" : "TUMs 表單裡沒有已填 Take_Off_No 的同氣體列。")); }
         sb.AppendLine();
         sb.AppendLine("會直接覆蓋原檔 (不留備份),確定寫入?");
         if (MessageBox.Show(this, sb.ToString(), "寫入使用率", MessageBoxButtons.OKCancel, MessageBoxIcon.Question) != DialogResult.OK) { SetStatus(true, "已取消。"); return; }
         try { u.Save(edits); }
         catch (System.IO.IOException ex) { SetStatus(false, "寫入失敗,檔案可能在 Excel 開著,請先關閉再試:" + ex.Message); return; }
         usageFile = UsageFile.Load(u.Path);
+        string clrMsg = "";
+        if (clr.Count > 0)
+        {
+            string cerr = WriteTakeOff(clr);
+            if (cerr.Length == 0)
+            {
+                foreach (FormRow fr in form.Rows) if (clr.ContainsKey(fr.Row)) fr.TakeOff = "";
+                RunFormCompare(); clrMsg = "TUMs 表單已清除 " + clr.Count + " 列 Take_Off_No。";
+            }
+            else clrMsg = "TUMs 表單清除失敗:" + cerr;
+        }
         int adds = 0; foreach (UsageEdit e in edits) if (e.Kind == "add") adds++;
         lblUsage.Text = "已寫入:變更說明 1 列、已使用 " + adds + " 格" + (notes.Count > 0 ? ";" + notes.Count + " 項未寫" : "");
-        SetStatus(notes.Count == 0, "已寫入使用率檔 " + u.FileName + ":變更說明新增 " + tool + ",「已使用」更新 " + adds + " 格。" + (notes.Count > 0 ? "\n未寫:" + string.Join(";", notes.ToArray()) : ""));
+        SetStatus(notes.Count == 0, "已寫入使用率檔 " + u.FileName + ":變更說明新增 " + tool + ",「已使用」更新 " + adds + " 格。" + clrMsg + (notes.Count > 0 ? "\n未寫:" + string.Join(";", notes.ToArray()) : ""));
+    }
+
+    // 把 Take_Off_No 寫進 TUMs 表單 SG 分頁 (表單開在 Excel 就直接寫並存檔,否則改檔案);回傳錯誤訊息,空字串 = 成功
+    string WriteTakeOff(Dictionary<int, string> vals)
+    {
+        int written = 0;
+        try
+        {
+            object app = Xl.App();
+            object wbs = Xl.Get(app, "Workbooks");
+            int n = Xl.Int(Xl.Get(wbs, "Count"));
+            for (int i = 1; i <= n; i++)
+            {
+                object wb = Xl.Get(wbs, "Item", i);
+                string fn = Convert.ToString(Xl.Get(wb, "FullName"));
+                if (K(fn) != K(form.Path) && K(Convert.ToString(Xl.Get(wb, "Name"))) != K(form.FileName)) continue;
+                object cells = Xl.Get(Xl.Get(Xl.Get(wb, "Worksheets"), "Item", "SG"), "Cells");
+                foreach (KeyValuePair<int, string> kv in vals)
+                { object cell = Xl.Get(cells, "Item", kv.Key, form.TakeCol); if (kv.Value.Length == 0) Xl.Method(cell, "ClearContents"); else Xl.Set(cell, "Value2", kv.Value); written++; }
+                Xl.Method(wb, "Save");
+                return "";
+            }
+        }
+        catch (Exception ex) { if (written > 0) return "寫到一半失敗:" + Xl.Msg(ex) + "(已清 " + written + " 列)"; }
+        try { SgForm.WriteCells(form.Path, "SG", form.TakeCol, vals); return ""; }
+        catch (Exception ex) { return ex.Message + "(檔案若被其他程式鎖住,請先關閉再試)"; }
     }
 
     static string K(string s) { return Regex.Replace(s ?? "", "[^A-Za-z0-9]", "").ToUpperInvariant(); }
