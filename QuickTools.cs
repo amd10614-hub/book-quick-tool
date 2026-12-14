@@ -11,7 +11,7 @@ using System.Windows.Forms;
 [assembly: AssemblyTitle("Quick book")]
 [assembly: AssemblyProduct("Quick book")]
 [assembly: AssemblyDescription("Excel 輔助工具:VMB 點位的篩選、填寫與整理")]
-[assembly: AssemblyVersion("2.39.0.0")]
+[assembly: AssemblyVersion("2.40.0.0")]
 
 // ===== 以晚期繫結 (late binding) 控制執行中的 Excel,不需要安裝任何元件 =====
 static class Xl
@@ -3933,7 +3933,7 @@ class MainForm : Form
     Label lblPipe;
     const string NoChange = "(不變更)";
     const string DefaultSupply = "預排";   // 自動填寫分頁 Supply Status 的預設值
-    const string AppVersion = "B 2.39";     // 版本顯示 (視窗右上角),改版時修改這裡
+    const string AppVersion = "B 2.40";     // 版本顯示 (視窗右上角),改版時修改這裡
     TextBox tbToolQ, tbSupDate, tbSupTools;
     PdfDrawing pdf;                 // 匯入的單線圖
     List<string> pdfGases;          // 單線圖上的氣體 (GAS Name 只能選這些;null = 不限制)
@@ -3997,7 +3997,7 @@ class MainForm : Form
 
     public MainForm()
     {
-        Text = "Quick book " + AppVersion.Replace("B ", "");     // 視窗標題:Quick book + 版本數字
+        Text = "Quick book";     // 視窗標題不顯示版本 (版本在右下角)
         try { Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath); } catch { }
         Font = new Font("Microsoft JhengHei UI", 10f);
         BackColor = Ui.Bg; ForeColor = Ui.Txt;
@@ -7860,8 +7860,9 @@ class MainForm : Form
             string dir = System.IO.Path.GetDirectoryName(self);
             string name = System.IO.Path.GetFileName(file);                       // 只取檔名,避免路徑
             if (!name.EndsWith(".exe", StringComparison.OrdinalIgnoreCase)) throw new Exception("版本檔格式不正確");
-            string target = System.IO.Path.Combine(dir, name);
-            if (string.Equals(target, self, StringComparison.OrdinalIgnoreCase)) target = System.IO.Path.Combine(dir, "Quick book " + ver + ".exe");
+            string final = System.IO.Path.Combine(dir, "Quick book.exe");          // 檔名不帶版本
+            bool swap = string.Equals(final, self, StringComparison.OrdinalIgnoreCase);
+            string target = swap ? System.IO.Path.Combine(dir, "Quick book.new.exe") : final;
             string tmp = target + ".download";
             Cursor = Cursors.WaitCursor;
             byte[] data;
@@ -7884,7 +7885,7 @@ class MainForm : Form
             }
             if (System.IO.File.Exists(target)) System.IO.File.Delete(target);
             System.IO.File.Move(tmp, target);
-            System.Diagnostics.ProcessStartInfo psi = new System.Diagnostics.ProcessStartInfo(target, "--replace \"" + self + "\"");
+            System.Diagnostics.ProcessStartInfo psi = new System.Diagnostics.ProcessStartInfo(target, (swap ? "--swap \"" : "--replace \"") + self + "\"");
             psi.WorkingDirectory = dir;
             System.Diagnostics.Process.Start(psi);
             Application.Exit();
@@ -7902,6 +7903,23 @@ class MainForm : Form
     [STAThread]
     static void Main(string[] args)
     {
+        // 同檔名更新:新版 (Quick book.new.exe) 等舊版結束後蓋過去,再用原檔名重新啟動,並刪掉自己
+        if (args != null && args.Length >= 2 && args[0] == "--swap")
+        {
+            string old0 = args[1]; bool ok = false;
+            for (int i = 0; i < 40 && !ok; i++)
+            {
+                try { System.IO.File.Copy(Application.ExecutablePath, old0, true); ok = true; }
+                catch (Exception) { System.Threading.Thread.Sleep(400); }
+            }
+            if (ok)
+            {
+                System.Diagnostics.ProcessStartInfo p2 = new System.Diagnostics.ProcessStartInfo(old0, "--replace \"" + Application.ExecutablePath + "\"");
+                p2.WorkingDirectory = System.IO.Path.GetDirectoryName(old0);
+                System.Diagnostics.Process.Start(p2);
+                return;
+            }
+        }
         // 更新後由新版啟動:等舊版結束後把它刪掉
         if (args != null && args.Length >= 2 && args[0] == "--replace")
         {
