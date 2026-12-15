@@ -11,7 +11,7 @@ using System.Windows.Forms;
 [assembly: AssemblyTitle("Quick book")]
 [assembly: AssemblyProduct("Quick book")]
 [assembly: AssemblyDescription("Excel 輔助工具:VMB 點位的篩選、填寫與整理")]
-[assembly: AssemblyVersion("2.44.0.0")]
+[assembly: AssemblyVersion("2.45.0.0")]
 
 // ===== 以晚期繫結 (late binding) 控制執行中的 Excel,不需要安裝任何元件 =====
 static class Xl
@@ -3075,6 +3075,13 @@ class UsageFile
                 sheet = sn == "S" ? "使用率(A3)9柱以南" : "使用率(A3)9柱以北"; region = "A3-1 " + fl + "-" + sn; loc = "A3-1 " + fl;
                 return true;
             }
+            m = Regex.Match(a, @"^A3-1 FAB (L\d+)-([SN])$", RegexOptions.IgnoreCase);       // 新的區域寫法:A3-1 FAB L20-N
+            if (m.Success)
+            {
+                string fl = m.Groups[1].Value.ToUpper(), sn = m.Groups[2].Value.ToUpper();
+                sheet = sn == "S" ? "使用率(A3)9柱以南" : "使用率(A3)9柱以北"; region = "A3-1 " + fl + "-" + sn; loc = "A3-1 " + fl;
+                return true;
+            }
             m = Regex.Match(a, @"^A3 HPM (L\d+) P1$", RegexOptions.IgnoreCase);
             if (m.Success) { sheet = "使用率(A3)9柱以南"; region = "A3-1 " + m.Groups[1].Value.ToUpper() + " HPM"; loc = region; return true; }
             m = Regex.Match(a, @"^A3 (L\d+) CC LAB$", RegexOptions.IgnoreCase);
@@ -3935,7 +3942,7 @@ class MainForm : Form
     Label lblPipe;
     const string NoChange = "(不變更)";
     const string DefaultSupply = "預排";   // 自動填寫分頁 Supply Status 的預設值
-    const string AppVersion = "B 2.44";     // 版本顯示 (視窗右上角),改版時修改這裡
+    const string AppVersion = "B 2.45";     // 版本顯示 (視窗右上角),改版時修改這裡
     TextBox tbToolQ, tbSupDate, tbSupTools;
     PdfDrawing pdf;                 // 匯入的單線圖
     List<string> pdfGases;          // 單線圖上的氣體 (GAS Name 只能選這些;null = 不限制)
