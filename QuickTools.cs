@@ -11,7 +11,7 @@ using System.Windows.Forms;
 [assembly: AssemblyTitle("Quick book")]
 [assembly: AssemblyProduct("Quick book")]
 [assembly: AssemblyDescription("Excel 輔助工具:VMB 點位的篩選、填寫與整理")]
-[assembly: AssemblyVersion("2.43.0.0")]
+[assembly: AssemblyVersion("2.44.0.0")]
 
 // ===== 以晚期繫結 (late binding) 控制執行中的 Excel,不需要安裝任何元件 =====
 static class Xl
@@ -3935,7 +3935,7 @@ class MainForm : Form
     Label lblPipe;
     const string NoChange = "(不變更)";
     const string DefaultSupply = "預排";   // 自動填寫分頁 Supply Status 的預設值
-    const string AppVersion = "B 2.43";     // 版本顯示 (視窗右上角),改版時修改這裡
+    const string AppVersion = "B 2.44";     // 版本顯示 (視窗右上角),改版時修改這裡
     TextBox tbToolQ, tbSupDate, tbSupTools;
     PdfDrawing pdf;                 // 匯入的單線圖
     List<string> pdfGases;          // 單線圖上的氣體 (GAS Name 只能選這些;null = 不限制)
@@ -6017,7 +6017,7 @@ class MainForm : Form
                 if (K(fn) != K(form.Path) && K(Convert.ToString(Xl.Get(wb, "Name"))) != K(form.FileName)) continue;
                 object cells = Xl.Get(Xl.Get(Xl.Get(wb, "Worksheets"), "Item", "SG"), "Cells");
                 foreach (KeyValuePair<int, string> kv in vals)
-                { object cell = Xl.Get(cells, "Item", kv.Key, form.TakeCol); if (kv.Value.Length == 0) Xl.Method(cell, "ClearContents"); else Xl.Set(cell, "Value2", kv.Value); written++; }
+                { object cell = Xl.Get(cells, "Item", kv.Key, form.TakeCol); Xl.Set(cell, "Value2", kv.Value); written++; }
                 Xl.Method(wb, "Save");
                 return "";
             }
@@ -7843,7 +7843,7 @@ class MainForm : Form
         return ok;
     }
 
-    // ---- 自動更新 (開啟時背景檢查 GitHub 上的 version.txt;有新版可選自動更新或手動下載) ----
+    // ---- 自動更新 (開啟時背景檢查 GitHub 上的 version.txt;有新版先詢問,同意才下載並重開) ----
     const string UpdBase = "https://raw.githubusercontent.com/amd10614-hub/book-quick-tool/main/";
     bool updBusy;
     ToolTip updTip;
@@ -7898,13 +7898,11 @@ class MainForm : Form
             return;
         }
         lblVer.Text = "\u2191 " + ver; lblVer.ForeColor = Ui.Err;                 // 版本號位置顯示有新版
-        updTip.SetToolTip(lblVer, "有新版 " + ver + ",點一下選擇更新方式");
+        updTip.SetToolTip(lblVer, "有新版 " + ver + ",點一下更新");
         if (!manual && updDeclined == ver) return;                                  // 選過「否」的版本,不再自動跳視窗
-        DialogResult dr = MessageBox.Show(this, "有新版 " + ver + " (目前 " + AppVersion.Replace("B ", "") + ")。\n\n是 = 自動更新 (下載新版放在同一個資料夾,舊版自動刪除並重開)\n否 = 手動更新 (打開 GitHub 下載頁,自行下載取代舊檔)\n取消 = 這次不更新",
-            "Quick book 更新", MessageBoxButtons.YesNoCancel, MessageBoxIcon.Question);
-        if (dr == DialogResult.Yes) DoUpdate(ver, file);
-        else if (dr == DialogResult.No) { try { System.Diagnostics.Process.Start("https://github.com/amd10614-hub/book-quick-tool/tree/main/releases"); } catch (Exception) { } }
-        else updDeclined = ver;
+        if (MessageBox.Show(this, "有新版 " + ver + " (目前 " + AppVersion.Replace("B ", "") + ")。\n\n要現在更新嗎?\n會下載新版 exe 放在同一個資料夾,舊版會自動刪除,程式會自動重開。",
+            "Quick book 更新", MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes) { updDeclined = ver; return; }
+        DoUpdate(ver, file);
     }
 
     void DoUpdate(string ver, string file)
