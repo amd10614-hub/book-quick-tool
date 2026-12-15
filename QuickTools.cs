@@ -12,6 +12,10 @@ using System.Windows.Forms;
 [assembly: AssemblyProduct("Quick book")]
 [assembly: AssemblyDescription("Excel 輔助工具:VMB 點位的篩選、填寫與整理")]
 [assembly: AssemblyVersion("2.45.0.0")]
+[assembly: AssemblyFileVersion("2.45.0.0")]
+[assembly: AssemblyCompany("Quick book")]
+[assembly: AssemblyCopyright("Quick book")]
+[assembly: AssemblyTrademark("")]
 
 // ===== 以晚期繫結 (late binding) 控制執行中的 Excel,不需要安裝任何元件 =====
 static class Xl
