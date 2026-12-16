@@ -11,8 +11,8 @@ using System.Windows.Forms;
 [assembly: AssemblyTitle("Quick book")]
 [assembly: AssemblyProduct("Quick book")]
 [assembly: AssemblyDescription("Excel 輔助工具:VMB 點位的篩選、填寫與整理")]
-[assembly: AssemblyVersion("1.13.0.0")]
-[assembly: AssemblyFileVersion("1.13.0.0")]
+[assembly: AssemblyVersion("1.14.0.0")]
+[assembly: AssemblyFileVersion("1.14.0.0")]
 [assembly: AssemblyCompany("Quick book")]
 [assembly: AssemblyCopyright("Quick book")]
 [assembly: AssemblyTrademark("")]
@@ -419,6 +419,7 @@ class BookStyle
     public Dictionary<int, int> ColW = new Dictionary<int, int>();       // 欄 → 像素寬
     public HashSet<int> HiddenCols = new HashSet<int>();
     public Dictionary<int, int> RowH = new Dictionary<int, int>();
+    public int DefColW = 64, DefRowH = 20;
     public HashSet<int> HiddenRows = new HashSet<int>();
 
     static readonly string[] Indexed = ("000000,FFFFFF,FF0000,00FF00,0000FF,FFFF00,FF00FF,00FFFF,000000,FFFFFF,FF0000,00FF00,0000FF,FFFF00,FF00FF,00FFFF,"
@@ -511,6 +512,7 @@ class BookStyle
                 }
                 fonts.Add(new bool[] { b, it }); fontCol.Add(col ?? Color.Black); fontName.Add(fname); fontSz.Add(fsz);
             }
+        string defFontName = fontName.Count > 0 ? fontName[0] : "";
         List<Color?> fills = new List<Color?>();
         if (fillsN != null)
             foreach (System.Xml.XmlNode f in fillsN.ChildNodes)
@@ -540,6 +542,12 @@ class BookStyle
             }
         // 工作表:欄寬、列高、儲存格樣式
         string xml = Encoding.UTF8.GetString(z[SgForm.SheetPathOf(z, sheet)]);
+        int mdw = (defFontName.IndexOf("Calibri", StringComparison.OrdinalIgnoreCase) >= 0 || defFontName.IndexOf("Arial", StringComparison.OrdinalIgnoreCase) >= 0) ? 7 : 8;   // 預設字型的數字寬度 (像素):欄寬單位換成像素用
+        Match mf = Regex.Match(xml, "<sheetFormatPr[^>]*?defaultColWidth=\"([\\d.]+)\""); double dcw;
+        if (mf.Success && double.TryParse(mf.Groups[1].Value, NumberStyles.Float, CultureInfo.InvariantCulture, out dcw)) bs.DefColW = (int)Math.Truncate(dcw * mdw + 5);
+        else bs.DefColW = 8 * mdw + 5;
+        Match mr = Regex.Match(xml, "<sheetFormatPr[^>]*?defaultRowHeight=\"([\\d.]+)\""); double drh;
+        if (mr.Success && double.TryParse(mr.Groups[1].Value, NumberStyles.Float, CultureInfo.InvariantCulture, out drh)) bs.DefRowH = (int)Math.Round(drh * 4 / 3);
         int cols = xml.IndexOf("<cols>");
         if (cols >= 0)
         {
@@ -551,7 +559,7 @@ class BookStyle
                 a = Regex.Match(t, "max=\"(\\d+)\""); if (a.Success) mx = int.Parse(a.Groups[1].Value);
                 a = Regex.Match(t, "width=\"([\\d.]+)\""); if (a.Success) double.TryParse(a.Groups[1].Value, NumberStyles.Float, CultureInfo.InvariantCulture, out w);
                 bool hid = t.Contains("hidden=\"1\"");
-                for (int c = mn; c <= Math.Min(mx, mn + 200); c++) { bs.ColW[c] = (int)(w * 7 + 5); if (hid) bs.HiddenCols.Add(c); }
+                for (int c = mn; c <= Math.Min(mx, mn + 200); c++) { bs.ColW[c] = (int)Math.Truncate((256 * w + Math.Truncate(128.0 / mdw)) / 256 * mdw); if (hid) bs.HiddenCols.Add(c); }
             }
         }
         int sd0 = xml.IndexOf("<sheetData");
@@ -2439,8 +2447,8 @@ class DropCard : Control
         int bsz = Ui.P(34);
         using (System.Drawing.Drawing2D.GraphicsPath ip = Ui.Round(inner, 10))
         {
-            using (SolidBrush ib = new SolidBrush(FileName.Length > 0 ? Color.FromArgb(0xE2, 0xF3, 0xE4) : (hover ? Ui.TealL : Ui.Card))) g.FillPath(ib, ip);
-            using (Pen dp = new Pen(FileName.Length > 0 ? Color.FromArgb(0x8F, 0xC9, 0x97) : (hover ? Ui.Teal : Color.FromArgb(0xBD, 0xB3, 0xA4))))
+            using (SolidBrush ib = new SolidBrush(FileName.Length > 0 ? Color.FromArgb(0xE8, 0xEF, 0xE9) : (hover ? Ui.TealL : Ui.Card))) g.FillPath(ib, ip);
+            using (Pen dp = new Pen(FileName.Length > 0 ? Color.FromArgb(0xA7, 0xC0, 0xAC) : (hover ? Ui.Teal : Color.FromArgb(0xBD, 0xB3, 0xA4))))
             { dp.DashStyle = System.Drawing.Drawing2D.DashStyle.Dash; g.DrawPath(dp, ip); }
         }
         Rectangle badge = new Rectangle(inner.X + Ui.P(12), inner.Y + (inner.Height - bsz) / 2, bsz, bsz);
@@ -4366,7 +4374,7 @@ class MainForm : Form
     Label lblPipe;
     const string NoChange = "(不變更)";
     const string DefaultSupply = "預排";   // 自動填寫分頁 Supply Status 的預設值
-    const string AppVersion = "A 1.13";     // 版本顯示 (視窗右上角),改版時修改這裡
+    const string AppVersion = "A 1.14";     // 版本顯示 (視窗右上角),改版時修改這裡
     TextBox tbToolQ, tbSupDate, tbSupTools;
     PdfDrawing pdf;                 // 匯入的單線圖
     List<string> pdfGases;          // 單線圖上的氣體 (GAS Name 只能選這些;null = 不限制)
@@ -7765,9 +7773,9 @@ class MainForm : Form
         int nh = all.Count;
         foreach (int r in rows) if (!bs.HiddenRows.Contains(r)) all.Add(r);
         int[] w = new int[cols.Count];
-        for (int j = 0; j < cols.Count; j++) { int cw; w[j] = bs.ColW.TryGetValue(cols[j], out cw) ? Math.Max(18, cw) : 64; }
+        for (int j = 0; j < cols.Count; j++) { int cw; w[j] = bs.ColW.TryGetValue(cols[j], out cw) ? Math.Max(4, cw) : bs.DefColW; }
         int[] h = new int[all.Count];
-        for (int i = 0; i < all.Count; i++) { int rh; h[i] = bs.RowH.TryGetValue(all[i], out rh) ? Math.Max(14, rh) : 20; }
+        for (int i = 0; i < all.Count; i++) { int rh; h[i] = bs.RowH.TryGetValue(all[i], out rh) ? Math.Max(4, rh) : bs.DefRowH; }
         int W = 1, H = 1; foreach (int x in w) W += x; foreach (int y in h) H += y;
         Bitmap bmp = new Bitmap(W, H);
         using (Graphics g = Graphics.FromImage(bmp))
@@ -7802,7 +7810,7 @@ class MainForm : Form
                             {
                                 sf.Alignment = cf.Align == 1 ? StringAlignment.Center : (cf.Align == 2 || (cf.Align == 0 && v is double)) ? StringAlignment.Far : StringAlignment.Near;
                                 sf.LineAlignment = StringAlignment.Center;
-                                if (!cf.Wrap) { sf.FormatFlags = StringFormatFlags.NoWrap; sf.Trimming = StringTrimming.EllipsisCharacter; }
+                                if (!cf.Wrap) { sf.FormatFlags = StringFormatFlags.NoWrap | StringFormatFlags.NoClip; sf.Trimming = StringTrimming.None; }
                                 g.DrawString(t, f, tb, new RectangleF(x + 2, y, w[j] - 4, h[i]), sf);
                             }
                         }
