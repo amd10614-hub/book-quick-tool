@@ -11,8 +11,8 @@ using System.Windows.Forms;
 [assembly: AssemblyTitle("Quick book")]
 [assembly: AssemblyProduct("Quick book")]
 [assembly: AssemblyDescription("Excel 輔助工具:VMB 點位的篩選、填寫與整理")]
-[assembly: AssemblyVersion("1.10.0.0")]
-[assembly: AssemblyFileVersion("1.10.0.0")]
+[assembly: AssemblyVersion("1.11.0.0")]
+[assembly: AssemblyFileVersion("1.11.0.0")]
 [assembly: AssemblyCompany("Quick book")]
 [assembly: AssemblyCopyright("Quick book")]
 [assembly: AssemblyTrademark("")]
@@ -4366,7 +4366,7 @@ class MainForm : Form
     Label lblPipe;
     const string NoChange = "(不變更)";
     const string DefaultSupply = "預排";   // 自動填寫分頁 Supply Status 的預設值
-    const string AppVersion = "A 1.10";     // 版本顯示 (視窗右上角),改版時修改這裡
+    const string AppVersion = "A 1.11";     // 版本顯示 (視窗右上角),改版時修改這裡
     TextBox tbToolQ, tbSupDate, tbSupTools;
     PdfDrawing pdf;                 // 匯入的單線圖
     List<string> pdfGases;          // 單線圖上的氣體 (GAS Name 只能選這些;null = 不限制)
@@ -4701,7 +4701,7 @@ class MainForm : Form
         Button chkRemBtn = new RoundButton { Text = "檢查已移除機台", Size = new Size(120, 32), Margin = new Padding(0, 0, 8, 0) };
         chkRemBtn.Click += delegate { Run(CheckRemoved); };
         lblHint = new Label { Text = "3. 另固定篩 Supply Status =「空」(空白也算)", AutoSize = true, ForeColor = Color.FromArgb(33, 115, 70), Font = new Font("Microsoft JhengHei UI", 8.5f), Margin = new Padding(0, 8, 0, 0) };
-        fbtn.Controls.Add(clear); fbtn.Controls.Add(reload); fbtn.Controls.Add(copy); fbtn.Controls.Add(btnOpenBook); fbtn.Controls.Add(lblHint);
+        fbtn.Controls.Add(clear); fbtn.Controls.Add(reload); fbtn.Controls.Add(lblHint);
         flt.Controls.Add(fbtn, 0, 1); flt.SetColumnSpan(fbtn, 4);
         b2.Anchor = AnchorStyles.Right | AnchorStyles.Top; b2.Margin = new Padding(0, 4, 4, 0);
         flt.Controls.Add(b2, 4, 1);
@@ -4745,14 +4745,14 @@ class MainForm : Form
         };
         // VMBStick 與 寫入/清除:放在閥箱清單上方
         TableLayoutPanel srow = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 2, RowCount = 1, Margin = new Padding(0) };
-        srow.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100)); srow.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 220));
+        srow.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100)); srow.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 420));
         srow.Controls.Add(Cell("VMBStick (填在哪一列):打字篩選,或輸入 Code-Stick", cbStick, 28), 0, 0);
         FlowLayoutPanel gob = new FlowLayoutPanel { Dock = DockStyle.Fill, Margin = new Padding(0), Padding = new Padding(4, 22, 0, 0) };
         Button go = new RoundButton { Text = "寫入", Size = new Size(70, 32), Margin = new Padding(0, 0, 8, 0) };
         go.Click += delegate { Run(ApplyFill); };
         Button clearBtn = new RoundButton { Text = "清除填寫", Size = new Size(90, 32), Margin = new Padding(0, 0, 8, 0) };
         clearBtn.Click += delegate { Run(ClearFill); };
-        gob.Controls.Add(go); gob.Controls.Add(clearBtn);
+        gob.Controls.Add(go); gob.Controls.Add(clearBtn); gob.Controls.Add(copy); gob.Controls.Add(btnOpenBook);
         srow.Controls.Add(gob, 1, 0);
 
         for (int i = 0; i < FillHeaders.Length; i++)
