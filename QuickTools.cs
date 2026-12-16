@@ -11,8 +11,8 @@ using System.Windows.Forms;
 [assembly: AssemblyTitle("Quick book")]
 [assembly: AssemblyProduct("Quick book")]
 [assembly: AssemblyDescription("Excel 輔助工具:VMB 點位的篩選、填寫與整理")]
-[assembly: AssemblyVersion("1.7.0.0")]
-[assembly: AssemblyFileVersion("1.7.0.0")]
+[assembly: AssemblyVersion("1.8.0.0")]
+[assembly: AssemblyFileVersion("1.8.0.0")]
 [assembly: AssemblyCompany("Quick book")]
 [assembly: AssemblyCopyright("Quick book")]
 [assembly: AssemblyTrademark("")]
@@ -4364,7 +4364,7 @@ class MainForm : Form
     Label lblPipe;
     const string NoChange = "(不變更)";
     const string DefaultSupply = "預排";   // 自動填寫分頁 Supply Status 的預設值
-    const string AppVersion = "A 1.07";     // 版本顯示 (視窗右上角),改版時修改這裡
+    const string AppVersion = "A 1.08";     // 版本顯示 (視窗右上角),改版時修改這裡
     TextBox tbToolQ, tbSupDate, tbSupTools;
     PdfDrawing pdf;                 // 匯入的單線圖
     List<string> pdfGases;          // 單線圖上的氣體 (GAS Name 只能選這些;null = 不限制)
@@ -7180,6 +7180,13 @@ class MainForm : Form
                 single = true;
                 return true;
             }
+        }
+        Match mv = Regex.Match(code, @"[_ \u3000](\d+)([A-Za-z])\d*(?![0-9A-Za-z])");       // 閥箱後面還有別的字:A3VB0553AAA_60i5-S10 CH-A2、A3VB2173AAA_110e0(備註) -> 110e
+        if (mv.Success && Regex.IsMatch(code, @"VB", RegexOptions.IgnoreCase))
+        {
+            num = int.Parse(mv.Groups[1].Value);
+            let = char.ToLowerInvariant(mv.Groups[2].Value[0]);
+            return true;
         }
         foreach (string seg in segs)
         {
