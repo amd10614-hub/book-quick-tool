@@ -11,8 +11,8 @@ using System.Windows.Forms;
 [assembly: AssemblyTitle("Quick book")]
 [assembly: AssemblyProduct("Quick book")]
 [assembly: AssemblyDescription("Excel 輔助工具:VMB 點位的篩選、填寫與整理")]
-[assembly: AssemblyVersion("2.46.0.0")]
-[assembly: AssemblyFileVersion("2.46.0.0")]
+[assembly: AssemblyVersion("2.47.0.0")]
+[assembly: AssemblyFileVersion("2.47.0.0")]
 [assembly: AssemblyCompany("Quick book")]
 [assembly: AssemblyCopyright("Quick book")]
 [assembly: AssemblyTrademark("")]
@@ -154,7 +154,38 @@ class SheetData
                Convert.ToString(Xl.Get(Xl.Get(ws, "UsedRange"), "Address"));
     }
 
+    // Excel 目前的分頁不是 Book 資料 (例如剛開了使用率或表單檔) 時,自動到其他已開啟的活頁簿/分頁找有 Book 標題的那一張
     public static SheetData Load(object ws)
+    {
+        if (ws != null) return LoadFrom(ws);
+        SheetData first = null; Exception firstEx = null; int c;
+        try { first = LoadFrom(null); if (first.Find("Source /Tool Code", out c) && first.Find("VMB Code", out c)) return first; }
+        catch (Exception ex) { firstEx = ex; }
+        try
+        {
+            object app = Xl.App(); object wbs = Xl.Get(app, "Workbooks"); int nb = Xl.Int(Xl.Get(wbs, "Count"));
+            for (int i = 1; i <= nb; i++)
+            {
+                object wb = Xl.Get(wbs, "Item", i); object sheets = Xl.Get(wb, "Worksheets"); int ns = Xl.Int(Xl.Get(sheets, "Count"));
+                for (int j = 1; j <= ns; j++)
+                {
+                    object w = Xl.Get(sheets, "Item", j);
+                    try { if (Convert.ToInt32(Xl.Get(w, "Visible")) != -1) continue; } catch (Exception) { }
+                    try
+                    {
+                        SheetData t = LoadFrom(w);
+                        if (t.Find("Source /Tool Code", out c) && t.Find("VMB Code", out c) && t.NR > 20) return t;
+                    }
+                    catch (Exception) { }
+                }
+            }
+        }
+        catch (Exception) { }
+        if (firstEx != null) throw firstEx;
+        return first;
+    }
+
+    static SheetData LoadFrom(object ws)
     {
         SheetData sd = new SheetData();
         sd.App = Xl.App();
@@ -3949,7 +3980,7 @@ class MainForm : Form
     Label lblPipe;
     const string NoChange = "(不變更)";
     const string DefaultSupply = "預排";   // 自動填寫分頁 Supply Status 的預設值
-    const string AppVersion = "B 2.46";     // 版本顯示 (視窗右上角),改版時修改這裡
+    const string AppVersion = "B 2.47";     // 版本顯示 (視窗右上角),改版時修改這裡
     TextBox tbToolQ, tbSupDate, tbSupTools;
     PdfDrawing pdf;                 // 匯入的單線圖
     List<string> pdfGases;          // 單線圖上的氣體 (GAS Name 只能選這些;null = 不限制)
