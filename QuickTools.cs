@@ -11,8 +11,8 @@ using System.Windows.Forms;
 [assembly: AssemblyTitle("Quick book")]
 [assembly: AssemblyProduct("Quick book")]
 [assembly: AssemblyDescription("Excel 輔助工具:VMB 點位的篩選、填寫與整理")]
-[assembly: AssemblyVersion("1.14.0.0")]
-[assembly: AssemblyFileVersion("1.14.0.0")]
+[assembly: AssemblyVersion("1.15.0.0")]
+[assembly: AssemblyFileVersion("1.15.0.0")]
 [assembly: AssemblyCompany("Quick book")]
 [assembly: AssemblyCopyright("Quick book")]
 [assembly: AssemblyTrademark("")]
@@ -224,7 +224,68 @@ static class BookDoc
     public static int Count { get { return edits.Count; } }
     public static void Set(int row, int col, object v) { edits[(long)row * 100000 + col] = v; }
     public static void Clear(int row, int col) { edits[(long)row * 100000 + col] = null; }
-    public static void Discard() { edits.Clear(); }
+    public static void Discard() { edits.Clear(); red.Clear(); }
+    static HashSet<long> red = new HashSet<long>();                // 這些儲存格寫入時要用紅字 (例:A3 / A3-2 Book 的機台碼)
+    public static void SetRed(int row, int col) { red.Add((long)row * 100000 + col); }
+
+    // 複製一個儲存格樣式,字色改成紅色 (只動 styles.xml 最後面新增一個字型和一個樣式,原本的都不動)
+    class RedStyler
+    {
+        public string Xml; public bool Changed;
+        Dictionary<int, int> map = new Dictionary<int, int>();
+        List<string> fonts = new List<string>(), xfs = new List<string>();
+        int fontsBase, xfsBase;
+        Dictionary<int, int> fontMap = new Dictionary<int, int>();
+        List<string> newFonts = new List<string>(), newXfs = new List<string>();
+        public RedStyler(string xml)
+        {
+            Xml = xml;
+            Match mf = Regex.Match(xml, "<fonts[^>]*>(.*?)</fonts>", RegexOptions.Singleline);
+            foreach (Match m in Regex.Matches(mf.Groups[1].Value, "<font\\s*/>|<font>.*?</font>", RegexOptions.Singleline)) fonts.Add(m.Value);
+            Match mx = Regex.Match(xml, "<cellXfs[^>]*>(.*?)</cellXfs>", RegexOptions.Singleline);
+            foreach (Match m in Regex.Matches(mx.Groups[1].Value, "<xf\\s[^>]*?(?:/>|>.*?</xf>)", RegexOptions.Singleline)) xfs.Add(m.Value);
+            fontsBase = fonts.Count; xfsBase = xfs.Count;
+        }
+        public int Red(int xf)
+        {
+            int r; if (map.TryGetValue(xf, out r)) return r;
+            if (xf < 0 || xf >= xfsBase) return xf;
+            string x = xfs[xf];
+            Match mfi = Regex.Match(x, "fontId=\"(\\d+)\"");
+            int fi = mfi.Success ? int.Parse(mfi.Groups[1].Value) : 0;
+            int nfi;
+            if (!fontMap.TryGetValue(fi, out nfi))
+            {
+                string f = fi < fonts.Count ? fonts[fi] : "<font><sz val=\"10\"/></font>";
+                if (f.StartsWith("<font/>") || f.StartsWith("<font />")) f = "<font></font>";
+                f = Regex.Replace(f, "<color[^>]*/>", "");
+                if (Regex.IsMatch(f, "<sz[^>]*/>")) f = Regex.Replace(f, "(<sz[^>]*/>)", "$1<color rgb=\"FFFF0000\"/>", RegexOptions.None);
+                else f = f.Replace("<font>", "<font><color rgb=\"FFFF0000\"/>");
+                nfi = fontsBase + newFonts.Count; newFonts.Add(f); fontMap[fi] = nfi;
+            }
+            string nx = mfi.Success ? Regex.Replace(x, "fontId=\"\\d+\"", "fontId=\"" + nfi + "\"") : x.Replace("<xf ", "<xf fontId=\"" + nfi + "\" ");
+            if (!Regex.IsMatch(nx.Substring(0, nx.IndexOf('>') + 1), "applyFont=")) nx = nx.Replace("<xf ", "<xf applyFont=\"1\" ");
+            r = xfsBase + newXfs.Count; newXfs.Add(nx); map[xf] = r; Changed = true;
+            return r;
+        }
+        public string Build()
+        {
+            string x = Xml;
+            if (newFonts.Count > 0)
+            {
+                x = Regex.Replace(x, "<fonts([^>]*?)count=\"\\d+\"", "<fonts$1count=\"" + (fontsBase + newFonts.Count) + "\"", RegexOptions.None);
+                x = x.Replace("</fonts>", string.Join("", newFonts.ToArray()) + "</fonts>");
+            }
+            if (newXfs.Count > 0)
+            {
+                x = Regex.Replace(x, "<cellXfs([^>]*?)count=\"\\d+\"", "<cellXfs$1count=\"" + (xfsBase + newXfs.Count) + "\"", RegexOptions.None);
+                x = x.Replace("</cellXfs>", string.Join("", newXfs.ToArray()) + "</cellXfs>");
+            }
+            return x;
+        }
+    }
+    static RedStyler styler;
+    static HashSet<long> redNow;
 
     static string ColName(int n) { string s = ""; while (n > 0) { int m = (n - 1) % 26; s = (char)('A' + m) + s; n = (n - 1) / 26; } return s; }
 
@@ -314,6 +375,7 @@ static class BookDoc
             if (mrs.Success) style = mrs.Groups[1].Value;
         }
         int si; int.TryParse(style, out si);
+        if (v != null && styler != null && redNow != null && redNow.Contains((long)row * 100000 + col)) { si = styler.Red(style.Length > 0 ? si : 0); style = si.ToString(); }
         string nc = NewCell(addr, style, v, style.Length > 0 && dateSt.Contains(si), style.Length > 0 && textSt.Contains(si));
         if (foundS >= 0) body = body.Substring(0, foundS) + nc + body.Substring(foundE);
         else body = body.Substring(0, insertAt) + nc + body.Substring(insertAt);
@@ -340,6 +402,8 @@ static class BookDoc
             string sp = SgForm.SheetPathOf(z, sheet);
             string xml = Encoding.UTF8.GetString(z[sp]);
             HashSet<int> textSt; HashSet<int> dateSt = DateStyles(z, out textSt);
+            styler = null; redNow = null;
+            if (red.Count > 0 && z.ContainsKey("xl/styles.xml")) { styler = new RedStyler(Encoding.UTF8.GetString(z["xl/styles.xml"])); redNow = new HashSet<long>(red); }
             int sdStart = xml.IndexOf("<sheetData");
             int sdEnd = xml.IndexOf("</sheetData>");
             if (sdStart < 0 || sdEnd < 0) throw new Exception("工作表格式不符。");
@@ -400,9 +464,11 @@ static class BookDoc
             o.Append(xml, cur, xml.Length - cur);
             Dictionary<string, byte[]> parts = new Dictionary<string, byte[]>();
             parts[sp] = new UTF8Encoding(false).GetBytes(o.ToString());
+            if (styler != null && styler.Changed) parts["xl/styles.xml"] = new UTF8Encoding(false).GetBytes(styler.Build());
             SgForm.PatchParts(path, parts);
             OfflineBook.Reset();
-            edits.Clear();
+            edits.Clear(); red.Clear();
+            styler = null; redNow = null;
         }
         catch (System.IO.IOException ex) { err = "寫不進 Book 檔,可能還在 Excel 開著。請先在 Excel 關閉這份 Book,再按一次。(" + ex.Message + ")"; }
         catch (UnauthorizedAccessException ex) { err = "沒有權限寫入 Book 檔,請確認檔案沒有被 Excel 開著、也不是唯讀。(" + ex.Message + ")"; }
@@ -4374,7 +4440,7 @@ class MainForm : Form
     Label lblPipe;
     const string NoChange = "(不變更)";
     const string DefaultSupply = "預排";   // 自動填寫分頁 Supply Status 的預設值
-    const string AppVersion = "A 1.14";     // 版本顯示 (視窗右上角),改版時修改這裡
+    const string AppVersion = "A 1.15";     // 版本顯示 (視窗右上角),改版時修改這裡
     TextBox tbToolQ, tbSupDate, tbSupTools;
     PdfDrawing pdf;                 // 匯入的單線圖
     List<string> pdfGases;          // 單線圖上的氣體 (GAS Name 只能選這些;null = 不限制)
@@ -8213,7 +8279,12 @@ class MainForm : Form
             return;
         }
 
-        for (int i = 0; i < items.Count; i++) WriteText(row, cols[i], items[i][1]);
+        string fam = BookFamily(System.IO.Path.GetFileName(OfflineBook.Path));
+        for (int i = 0; i < items.Count; i++)
+        {
+            WriteText(row, cols[i], items[i][1]);
+            if (items[i][0] == "Source /Tool Code" && items[i][1].Length > 0 && (fam == "A3" || fam == "A3-2")) BookDoc.SetRed(row, cols[i]);     // A3 / A3-2 Book:機台碼預設紅字
+        }
         if (CommitBook().Length > 0) return;
         SetStatus(true, "已寫入 " + target + " (第 " + row + " 列),共 " + items.Count + " 個欄位。");
         string before = fb[2].Text;
