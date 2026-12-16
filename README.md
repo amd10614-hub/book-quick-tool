@@ -261,3 +261,8 @@
 ## 2.49
 - 離線模式:拖入 Book 後,篩選、點位清單、自動填寫的挑點位 (VMBStick 清單/最近的組) 直接讀 Book 檔,不連 Excel。右下「離線讀 Book」可關閉。
 - 離線時改 Excel 的動作 (自動填寫寫入、預排→供氣中、移動、清除、輸出 Book 圖片) 先擋下,下一版改成直接改 Book 檔。
+
+## 2.50
+- 主畫面改成橫式、可縮放的大視窗;「篩選」與「自動填寫」合併成「篩選填寫」一頁,步驟列改為 4 步。
+- 頁面最上方可拖入 TUMs 表 / Book / 使用率;中間為篩選與填寫欄位;下方清單顯示 Book 的 GAS Name、[VMB][Submain]Code(紅字)、VMBStick、VMB Area、VMB SCADA Status、Tool Code。
+- 在主頁拖入 Book 後留在主頁,並自動載入篩選清單(離線模式)。

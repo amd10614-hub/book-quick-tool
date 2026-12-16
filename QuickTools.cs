@@ -11,8 +11,8 @@ using System.Windows.Forms;
 [assembly: AssemblyTitle("Quick book")]
 [assembly: AssemblyProduct("Quick book")]
 [assembly: AssemblyDescription("Excel 輔助工具:VMB 點位的篩選、填寫與整理")]
-[assembly: AssemblyVersion("2.49.0.0")]
-[assembly: AssemblyFileVersion("2.49.0.0")]
+[assembly: AssemblyVersion("2.50.0.0")]
+[assembly: AssemblyFileVersion("2.50.0.0")]
 [assembly: AssemblyCompany("Quick book")]
 [assembly: AssemblyCopyright("Quick book")]
 [assembly: AssemblyTrademark("")]
@@ -408,6 +408,7 @@ class Cand
 {
     public int Row, Dist = -1;
     public string Code, Stick, Tool = "";      // Tool = Source /Tool Code (空 = 還沒有機台)
+    public string Gas = "", Area = "", Scada = "";
     public Group Grp;
     public bool Single;   // 單獨氣源點 (不在閥箱內)
     public bool NoPos;    // 無法得知是幾柱、數字多少 (例:A2-CO2-L25-2-02-44),不計算差值
@@ -2215,9 +2216,9 @@ class DropCard : Control
 // 步驟列:單線圖 → 篩選 → 自動填寫
 class StepBar : Control
 {
-    public static readonly string[] Steps = new string[] { "單線圖", "篩選", "自動填寫", "機台點位資訊", "表單填入" };
+    public static readonly string[] Steps = new string[] { "單線圖", "篩選填寫", "機台點位資訊", "表單填入" };
     public int Current = -1;
-    public bool[] Done = new bool[5];
+    public bool[] Done = new bool[4];
     public event Action<int> StepClicked;
 
     public StepBar()
@@ -2243,7 +2244,7 @@ class StepBar : Control
         int w = StepWidth(), cy = Height / 2;
         for (int i = 0; i < Steps.Length; i++)
         {
-            int x = i * w + Ui.P(2) - (i == 1 ? Ui.P(11) : i >= 2 ? Ui.P(30) - (i == 4 ? Ui.P(19) : 0) : 0);      // 第 3、4 步往左移約 0.5cm
+            int x = i * w + Ui.P(2);
             bool cur = i == Current, done = Done[i];
             if (i > 0)
                 using (Pen lp = new Pen(done || Done[i - 1] ? Ui.Teal : Ui.Line, 2)) g.DrawLine(lp, x - Ui.P(7), cy, x - Ui.P(1), cy);
@@ -4119,7 +4120,7 @@ class MainForm : Form
     Label lblPipe;
     const string NoChange = "(不變更)";
     const string DefaultSupply = "預排";   // 自動填寫分頁 Supply Status 的預設值
-    const string AppVersion = "B 2.49";     // 版本顯示 (視窗右上角),改版時修改這裡
+    const string AppVersion = "B 2.50";     // 版本顯示 (視窗右上角),改版時修改這裡
     TextBox tbToolQ, tbSupDate, tbSupTools;
     PdfDrawing pdf;                 // 匯入的單線圖
     List<string> pdfGases;          // 單線圖上的氣體 (GAS Name 只能選這些;null = 不限制)
@@ -4189,48 +4190,46 @@ class MainForm : Form
         Font = new Font("Microsoft JhengHei UI", 10f);
         BackColor = Ui.Bg; ForeColor = Ui.Txt;
         AutoScaleMode = AutoScaleMode.None;
-        FormBorderStyle = FormBorderStyle.FixedDialog;
-        MaximizeBox = false;
+        FormBorderStyle = FormBorderStyle.Sizable;        // 橫式、可縮放
+        MaximizeBox = true;
         StartPosition = FormStartPosition.CenterScreen;
-        ClientSize = new Size(472, 780);
+        ClientSize = new Size(1060, 900);
         TopMost = true;
 
-        stepBar = new StepBar { Location = new Point(8, 6), Size = new Size(456, 34) };
+        stepBar = new StepBar { Location = new Point(8, 6), Size = new Size(640, 34), Anchor = AnchorStyles.Top | AnchorStyles.Left };
         Controls.Add(stepBar);
-        tabs = new TabControlEx { Location = new Point(8, 44), Size = new Size(456, 624), DrawMode = TabDrawMode.OwnerDrawFixed, ItemSize = new Size(72, 30), SizeMode = TabSizeMode.Fixed, Padding = new Point(6, 4) };
+        tabs = new TabControlEx { Location = new Point(8, 44), Size = new Size(1044, 744), Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right | AnchorStyles.Bottom, DrawMode = TabDrawMode.OwnerDrawFixed, ItemSize = new Size(100, 30), SizeMode = TabSizeMode.Fixed, Padding = new Point(6, 4) };
         tabs.DrawItem += DrawTab;
-        TabPage tpF = new TabPage("篩選");
-        TabPage tpA = new TabPage("自動填寫");
+        TabPage tpM = new TabPage("篩選填寫");
         TabPage tpP = new TabPage("機台點位資訊");
         TabPage tpU = new TabPage("更新資訊");
         TabPage tpD = new TabPage("單線圖");
         TabPage tpC = new TabPage("表單填入");
         tabs.TabPages.Add(tpD);
-        tabs.TabPages.Add(tpF);
-        tabs.TabPages.Add(tpA);
+        tabs.TabPages.Add(tpM);
         tabs.TabPages.Add(tpP);
         tabs.TabPages.Add(tpC);
         tabs.TabPages.Add(tpU);
         foreach (TabPage tp0 in tabs.TabPages) { tp0.UseVisualStyleBackColor = false; tp0.BackColor = Ui.Bg; }
         Controls.Add(tabs);
         stepBar.StepClicked += delegate (int i) { tabs.SelectedIndex = i; };
-        BuildFilterTab(tpF);
-        BuildFillTab(tpA);
+        BuildMainPage(tpM);
         BuildPointsTab(tpP);
         BuildUpdateTab(tpU);
         BuildPdfTab(tpD);
         BuildFormTab(tpC);
         if (fb[1] != null) fb[1].TextChanged += delegate { SyncUsageFields(); };
         if (fb[7] != null) fb[7].TextChanged += delegate { UpdateMailPreview(); SyncUsageFields(); };     // 排點日期改了,標題預覽跟著變
-        foreach (TabPage tp2 in tabs.TabPages) RoundBox.WrapChildren(tp2);
+        foreach (TabPage tp2 in tabs.TabPages) if (tp2 != tpM) RoundBox.WrapChildren(tp2);
         StretchPages();
-        foreach (TabPage tp1 in tabs.TabPages) foreach (Control c1 in tp1.Controls) c1.Top += 12;   // 頁面上方多留空間
+        foreach (TabPage tp1 in tabs.TabPages) if (tp1 != tpM) foreach (Control c1 in tp1.Controls) c1.Top += 12;   // 頁面上方多留空間
+        foreach (TabPage tp3 in tabs.TabPages) if (tp3 != tpM) CenterPage(tp3);       // 其他頁維持原樣,在寬視窗中置中
 
         // 版本顯示在標籤列右側 (先建好所有控制項,最後一起依螢幕縮放放大)
         lblVer = new Label
         {
             Text = AppVersion, AutoSize = false, TextAlign = ContentAlignment.MiddleRight,
-            Location = new Point(410, 750), Size = new Size(54, 22),
+            Location = new Point(1006, 870), Size = new Size(54, 22), Anchor = AnchorStyles.Bottom | AnchorStyles.Right,
             ForeColor = Ui.Muted, BackColor = Color.Transparent
         };
         Controls.Add(lblVer);
@@ -4244,14 +4243,14 @@ class MainForm : Form
         updTimer.Tick += delegate { updTimer.Interval = 20 * 60 * 1000; StartUpdateCheck(false); };
         updTimer.Start();
 
-        status = new StatusBanner { Location = new Point(8, 676), Size = new Size(456, 66), ForeColor = Color.DimGray };
+        status = new StatusBanner { Location = new Point(8, 796), Size = new Size(1044, 66), ForeColor = Color.DimGray, Anchor = AnchorStyles.Bottom | AnchorStyles.Left | AnchorStyles.Right };
         status.Text = "請先切換到資料所在的工作表。";
         Controls.Add(status);
 
-        chkTop = new RoundCheck { Text = "視窗置頂 (浮在 Excel 上方)", Checked = true, Location = new Point(14, 750), AutoSize = true };
+        chkTop = new RoundCheck { Text = "視窗置頂 (浮在 Excel 上方)", Checked = true, Location = new Point(14, 870), AutoSize = true, Anchor = AnchorStyles.Bottom | AnchorStyles.Left };
         chkTop.CheckedChanged += delegate { TopMost = chkTop.Checked; };
         Controls.Add(chkTop);
-        chkOffline = new RoundCheck { Text = "離線讀 Book", Checked = true, Location = new Point(268, 750), AutoSize = true };
+        chkOffline = new RoundCheck { Text = "離線讀 Book", Checked = true, Location = new Point(268, 870), AutoSize = true, Anchor = AnchorStyles.Bottom | AnchorStyles.Left };
         chkOffline.CheckedChanged += delegate { OfflineBook.Enabled = chkOffline.Checked; OfflineBook.Reset(); SetStatus(true, chkOffline.Checked ? "離線模式:直接讀拖入的 Book 檔,不連 Excel。" : "已改回連 Excel 讀取目前開著的 Book。"); };
         Controls.Add(chkOffline);
 
@@ -4259,12 +4258,12 @@ class MainForm : Form
         tabs.SelectedIndexChanged += delegate
         {
             string tool = fb[1].Text.Trim();
-            if (tabs.SelectedIndex == 3 && cbField.SelectedIndex == 0 && tool.Length > 0 && (tbToolQ.Text.Length == 0 || tbToolQ.Text == autoTool))
+            if (tabs.SelectedIndex == 2 && cbField.SelectedIndex == 0 && tool.Length > 0 && (tbToolQ.Text.Length == 0 || tbToolQ.Text == autoTool))
             { tbToolQ.Text = tool; autoTool = tool; }
         };
         tabs.SelectedIndexChanged += delegate
         {
-            if (tabs.SelectedIndex != 5) return;
+            if (tabs.SelectedIndex != 4) return;
             if (tbSupTools.Text.Trim().Length == 0 && fb[1].Text.Trim().Length > 0) tbSupTools.Text = fb[1].Text.Trim();
             try { if (updKey != SheetData.SheetKey()) LoadUpdateRows(); }
             catch (Exception e) { SetStatus(false, Xl.Msg(e)); }
@@ -4277,14 +4276,35 @@ class MainForm : Form
         };
         tabs.SelectedIndexChanged += delegate
         {
-            if (tabs.SelectedIndex == 2) { try { ApplyPdfFlow(false); } catch (Exception) { } }
-            if (tabs.SelectedIndex == 2 && (tbMach.Text.Length == 0 || tbMach.Text == autoMach) && tbPos.Text.Trim().Length > 0)
+            if (tabs.SelectedIndex == 1) { try { ApplyPdfFlow(false); } catch (Exception) { } }
+            if (tabs.SelectedIndex == 1 && (tbMach.Text.Length == 0 || tbMach.Text == autoMach) && tbPos.Text.Trim().Length > 0)
             { tbMach.Text = tbPos.Text.Trim(); autoMach = tbMach.Text; }
         };
         ScaleUi();
     }
 
     // 內容寬度由 378 拉到 424,讓每一頁向右滿版
+    // 其他頁維持固定寬度,在寬視窗中置中 (跟著視窗縮放時保持在中間)
+    void CenterPage(TabPage tp)
+    {
+        Panel host = new Panel { Dock = DockStyle.Fill };
+        List<Control> kids = new List<Control>();
+        foreach (Control c in tp.Controls) kids.Add(c);
+        int w = 0;
+        foreach (Control c in kids) w = Math.Max(w, c.Right);
+        foreach (Control c in kids) { tp.Controls.Remove(c); host.Controls.Add(c); }
+        tp.Controls.Add(host);
+        int baseW = w;
+        EventHandler lay = delegate
+        {
+            int off = Math.Max(0, (host.ClientSize.Width - baseW) / 2);
+            foreach (Control c in kids) c.Left = c.Left - (int)(c.Tag is int ? (int)c.Tag : 0) + off;
+            foreach (Control c in kids) c.Tag = off;
+        };
+        host.Resize += lay;
+        lay(null, EventArgs.Empty);
+    }
+
     void StretchPages()
     {
         double k = 424.0 / 378.0;
@@ -4310,8 +4330,9 @@ class MainForm : Form
         if (s <= 1.01f) return;
         SuspendLayout();
         Scale(new SizeF(s, s));
-        ClientSize = new Size(Ui.P(472), Ui.P(780));
-        tabs.ItemSize = new Size(Ui.P(72), Ui.P(30));
+        ClientSize = new Size(Ui.P(1060), Ui.P(900));
+        MinimumSize = new Size(Ui.P(1000) + (Size.Width - ClientSize.Width), Ui.P(700) + (Size.Height - ClientSize.Height));
+        tabs.ItemSize = new Size(Ui.P(100), Ui.P(30));
         foreach (ListView lv in new ListView[] { lvPdf, lvPts, lvForm })
             if (lv != null) foreach (ColumnHeader ch in lv.Columns) ch.Width = Ui.P(ch.Width);
         ResumeLayout(true);
@@ -4333,12 +4354,11 @@ class MainForm : Form
     {
         if (stepBar == null) return;
         int ti = tabs.SelectedIndex;
-        stepBar.Current = ti < 5 ? ti : -1;
+        stepBar.Current = ti < 4 ? ti : -1;
         stepBar.Done[0] = pdf != null;
-        stepBar.Done[1] = stage1Done;
-        stepBar.Done[2] = fillDone;
-        stepBar.Done[3] = usagePicDone;
-        stepBar.Done[4] = form != null;
+        stepBar.Done[1] = fillDone;
+        stepBar.Done[2] = usagePicDone;
+        stepBar.Done[3] = form != null;
         stepBar.Invalidate();
     }
 
@@ -4350,36 +4370,57 @@ class MainForm : Form
         return new RoundCombo { Location = new Point(x, y), Size = new Size(w, 28), DropDownStyle = ComboBoxStyle.DropDownList };
     }
 
-    void BuildFilterTab(TabPage p)
-    {
-        // 最上面:檢查 Area、檢查已移除機台
-        Button chkArea = new RoundButton { Text = "檢查 Area", Location = new Point(12, 6), Size = new Size(184, 30) };
-        chkArea.Click += delegate { Run(CheckArea); };
-        p.Controls.Add(chkArea);
-        Button chkRemBtn = new RoundButton { Text = "檢查已移除機台", Location = new Point(206, 6), Size = new Size(184, 30) };
-        chkRemBtn.Click += delegate { Run(CheckRemoved); };
-        p.Controls.Add(chkRemBtn);
+    // ===== 新版主頁:橫式、可縮放。最上面拖曳 TUMs / Book / 使用率,中間篩選與填寫,下面是 Book 點位清單 =====
+    DropCard topTums, topBook, topUsage;
+    ListView lvBook;
+    bool suppressBook;
+    Label lblHint;
 
-        // 步驟 1、2
-        p.Controls.Add(L("1. VMB Scada Status", 12, 48));
-        cbScada = Combo(12, 70, 184); p.Controls.Add(cbScada);
-        p.Controls.Add(L("2. Tool Location", 206, 48));
-        cbLoc = Combo(206, 70, 184); p.Controls.Add(cbLoc);
+    // 一格 = 上面標題、下面欄位;隨視窗寬度縮放
+    static Control Cell(string text, Control box, int boxH)
+    {
+        Panel pn = new Panel { Size = new Size(100, 22 + boxH), Dock = DockStyle.Fill, Margin = new Padding(4, 0, 4, 0) };
+        Label lb = new Label { Text = text, Location = new Point(0, 0), AutoSize = true, ForeColor = Ui.Txt };
+        box.Location = new Point(0, 22); box.Size = new Size(100, boxH);
+        box.Anchor = AnchorStyles.Left | AnchorStyles.Right | AnchorStyles.Top;
+        pn.Controls.Add(lb); pn.Controls.Add(box);
+        return pn;
+    }
+
+    void BuildMainPage(TabPage p)
+    {
+        TableLayoutPanel root = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 5, Padding = new Padding(4, 4, 4, 0) };
+        root.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+        root.RowStyles.Add(new RowStyle(SizeType.Absolute, 78));     // 三張拖曳卡片
+        root.RowStyles.Add(new RowStyle(SizeType.Absolute, 98));     // 篩選
+        root.RowStyles.Add(new RowStyle(SizeType.Absolute, 292));    // 填寫
+        root.RowStyles.Add(new RowStyle(SizeType.Absolute, 26));     // 清單標題
+        root.RowStyles.Add(new RowStyle(SizeType.Percent, 100));     // 清單
+        p.Controls.Add(root);
+
+        // --- 第 1 列:三張拖曳卡片 ---
+        TableLayoutPanel cards = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 3, RowCount = 1, Margin = new Padding(0) };
+        for (int i = 0; i < 3; i++) cards.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 33.333f));
+        topTums = new DropCard { Dock = DockStyle.Fill, Margin = new Padding(4), Title = "拖入 TUMs xlsx", Hint = "客戶表單 (讀 SG 分頁、辨識單線圖)", Badge = "TUMs", DoneHint = "已讀取,可再拖入更換" };
+        topTums.Click += delegate { Run(delegate { ImportForm(null); }); };
+        topBook = new DropCard { Dock = DockStyle.Fill, Margin = new Padding(4), Title = "拖入 Book xlsx", Hint = "TAKE OFF BOOK", Badge = "BOOK", DoneHint = "已讀取,可再拖入更換" };
+        topBook.Click += delegate { Run(delegate { ImportBook(null); }); };
+        topUsage = new DropCard { Dock = DockStyle.Fill, Margin = new Padding(4), Title = "拖入使用率 xlsx", Hint = "A1A2 / A3 / A3-2", Badge = "XLS", DoneHint = "已讀取,可再拖入更換" };
+        topUsage.Click += delegate { Run(delegate { ImportUsage(null); }); };
+        cards.Controls.Add(topTums, 0, 0); cards.Controls.Add(topBook, 1, 0); cards.Controls.Add(topUsage, 2, 0);
+        root.Controls.Add(cards, 0, 0);
+
+        // --- 第 2 列:篩選 ---
+        TableLayoutPanel flt = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 5, RowCount = 2, Margin = new Padding(0) };
+        float[] fw = { 20, 20, 22, 22, 16 };
+        foreach (float w in fw) flt.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, w));
+        flt.RowStyles.Add(new RowStyle(SizeType.Absolute, 52)); flt.RowStyles.Add(new RowStyle(SizeType.Absolute, 44));
+        cbScada = Combo(0, 0, 100);
+        cbLoc = Combo(0, 0, 100);
         cbScada.SelectedIndexChanged += delegate { ResetStage1(); };
         cbLoc.SelectedIndexChanged += delegate { ResetStage1(); };
-
-        // 步驟 3
-        Button b1 = new RoundButton { Text = "3. 先篩選一次", Location = new Point(12, 108), Size = new Size(230, 34) };
-        b1.Click += delegate { Run(FilterStage1); };
-        p.Controls.Add(b1);
-        p.Controls.Add(new Label { Text = "另固定篩 Supply Status =「空」(空白也算)", Location = new Point(250, 110), Size = new Size(150, 34), ForeColor = Color.FromArgb(33, 115, 70), Font = new Font("Microsoft JhengHei UI", 8.5f) });
-
-        // 步驟 4、5
-        p.Controls.Add(L("4. VMB Area (可多選)", 12, 154));
-        mcArea = new MultiCombo { Location = new Point(12, 176), Size = new Size(184, 28) };
-        p.Controls.Add(mcArea);
-        p.Controls.Add(L("5. GAS Name (可多個,用空白或逗號分開)", 206, 154));
-        cbGas = new RoundCombo { Location = new Point(206, 176), Size = new Size(184, 28) }; p.Controls.Add(cbGas);
+        mcArea = new MultiCombo { Size = new Size(100, 28) };
+        cbGas = new RoundCombo { Size = new Size(100, 28) };
         fcGas = new FilterCombo(cbGas);
         cbGas.Leave += delegate
         {
@@ -4389,64 +4430,46 @@ class MainForm : Form
         };
         cbGas.Leave += delegate { try { ApplyPdfFlow(false); } catch (Exception) { } };
         mcArea.Changed += delegate { if (stage1Done && !rebuilding) UpdateGasList(); };
-
-        // 步驟 6
-        p.Controls.Add(L("6. 柱位 (例:6/t、6.5/f、65f0)", 12, 214));
-        tbPos = new TextBox { Location = new Point(12, 236), Size = new Size(184, 28) };
-        p.Controls.Add(tbPos);
-        Button b2 = new RoundButton { Text = "篩選並找最近點", Location = new Point(206, 232), Size = new Size(184, 36) };
+        tbPos = new TextBox { Size = new Size(100, 28) };
+        tbPos.KeyDown += delegate (object s2, KeyEventArgs e2)
+        { if (e2.KeyCode == Keys.Enter) { e2.SuppressKeyPress = true; Run(FindNearest); } };
+        flt.Controls.Add(Cell("1. VMB Scada Status", cbScada, 28), 0, 0);
+        flt.Controls.Add(Cell("2. Tool Location", cbLoc, 28), 1, 0);
+        flt.Controls.Add(Cell("4. VMB Area (可多選)", mcArea, 28), 2, 0);
+        flt.Controls.Add(Cell("5. GAS Name (可多個,空白或逗號分開)", cbGas, 28), 3, 0);
+        flt.Controls.Add(Cell("6. 柱位 (6/t、6.5/f、65f0)", RoundBox.Box(tbPos), 28), 4, 0);
+        FlowLayoutPanel fbtn = new FlowLayoutPanel { Dock = DockStyle.Fill, WrapContents = true, Margin = new Padding(0), Padding = new Padding(4, 4, 0, 0) };
+        Button b1 = new RoundButton { Text = "3. 先篩選一次", Size = new Size(128, 32), Margin = new Padding(0, 0, 8, 0) };
+        b1.Click += delegate { Run(FilterStage1); };
+        Button b2 = new RoundButton { Text = "篩選並找最近點", Size = new Size(130, 32), Margin = new Padding(0, 0, 8, 0) };
         b2.Click += delegate { Run(FindNearest); };
-        p.Controls.Add(b2);
-        tbPos.KeyDown += delegate (object s, KeyEventArgs e)
-        { if (e.KeyCode == Keys.Enter) { e.SuppressKeyPress = true; Run(FindNearest); } };
-
-        Button clear = new RoundButton { Text = "清除篩選", Location = new Point(12, 280), Size = new Size(120, 34) };
-        Button reload = new RoundButton { Text = "重新讀取資料", Location = new Point(140, 280), Size = new Size(120, 34) };
-        Button copy = new RoundButton { Text = "複製 VMBStick", Location = new Point(268, 280), Size = new Size(122, 34) };
+        Button clear = new RoundButton { Text = "清除篩選", Size = new Size(88, 32), Margin = new Padding(0, 0, 8, 0) };
         clear.Click += delegate { Run(ClearFilter); };
+        Button reload = new RoundButton { Text = "重新讀取資料", Size = new Size(108, 32), Margin = new Padding(0, 0, 8, 0) };
         reload.Click += delegate { Run(delegate { ReloadLists(); SetStatus(true, "已重新讀取資料。"); }); };
+        Button copy = new RoundButton { Text = "複製 VMBStick", Size = new Size(114, 32), Margin = new Padding(0, 0, 8, 0) };
         copy.Click += delegate
         {
             Cand c = CurrentStick();
-            if (c == null)
-            {
-                Group g = lbCand.SelectedItem as Group;
-                if (g != null && g.Sticks.Count > 0) c = g.Sticks[0];
-            }
             if (c == null || c.Stick.Length == 0) { SetStatus(false, "沒有可複製的 VMBStick。"); return; }
             Clipboard.SetText(c.Stick);
             SetStatus(true, "已複製 VMBStick:" + c.Stick);
         };
-        p.Controls.Add(clear); p.Controls.Add(reload); p.Controls.Add(copy);
+        Button chkArea = new RoundButton { Text = "檢查 Area", Size = new Size(88, 32), Margin = new Padding(0, 0, 8, 0) };
+        chkArea.Click += delegate { Run(CheckArea); };
+        Button chkRemBtn = new RoundButton { Text = "檢查已移除機台", Size = new Size(120, 32), Margin = new Padding(0, 0, 8, 0) };
+        chkRemBtn.Click += delegate { Run(CheckRemoved); };
+        lblHint = new Label { Text = "3. 另固定篩 Supply Status =「空」(空白也算)", AutoSize = true, ForeColor = Color.FromArgb(33, 115, 70), Font = new Font("Microsoft JhengHei UI", 8.5f), Margin = new Padding(0, 8, 0, 0) };
+        fbtn.Controls.Add(b1); fbtn.Controls.Add(b2); fbtn.Controls.Add(clear); fbtn.Controls.Add(reload); fbtn.Controls.Add(copy); fbtn.Controls.Add(chkArea); fbtn.Controls.Add(chkRemBtn); fbtn.Controls.Add(lblHint);
+        flt.Controls.Add(fbtn, 0, 1); flt.SetColumnSpan(fbtn, 5);
+        root.Controls.Add(flt, 0, 1);
 
-        lblCand = L("最近 10 組閥箱 (差值小優先、其次剩餘少的)", 12, 322);
-        lblCand.AutoSize = false; lblCand.Size = new Size(305, 20);
-        p.Controls.Add(lblCand);
-        btnCandUp = new RoundButton { Arrow = 1, Text = "", Location = new Point(328, 319), Size = new Size(26, 22), Enabled = false };
-        btnCandUp.Click += delegate { ShowCandPage(candPage - 1); };
-        btnCandDown = new RoundButton { Arrow = 2, Text = "", Location = new Point(356, 319), Size = new Size(26, 22), Enabled = false };
-        btnCandDown.Click += delegate { ShowCandPage(candPage + 1); };
-        p.Controls.Add(btnCandUp); p.Controls.Add(btnCandDown);
-        ToolTip tipC = new ToolTip(); tipC.SetToolTip(btnCandUp, "上 10 組"); tipC.SetToolTip(btnCandDown, "下 10 組");
-        lbCand = new ListBox { Location = new Point(12, 344), Size = new Size(424, 156), IntegralHeight = false, Font = new Font("Microsoft JhengHei UI", 9f) };
-        lbCand.SelectedIndexChanged += delegate
-        {
-            if (suppressSelect) return;
-            Group g = lbCand.SelectedItem as Group;
-            if (g == null || g.Sticks.Count == 0) return;
-            Cand c = g.Sticks[0];   // 預設選該閥箱剩餘的第一個 Stick
-            SelectStick(c);
-            UpdatePipePreview();
-            SetStatus(true, "已選 " + g.Code + ",自動填寫頁的 VMBStick 預設為「" + (c.Stick.Length > 0 ? c.Stick : c.Code) + "」。");
-            Run(delegate { GoToStick(c); });
-        };
-        p.Controls.Add(lbCand);
-    }
-
-    void BuildFillTab(TabPage p)
-    {
-        p.Controls.Add(L("VMBStick (填在哪一列):打字篩選,或輸入 Code-Stick", 12, 8));
-        cbStick = new RoundCombo { Location = new Point(12, 30), Size = new Size(378, 28) };
+        // --- 第 3 列:自動填寫 ---
+        TableLayoutPanel fill = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 4, RowCount = 6, Margin = new Padding(0) };
+        for (int i = 0; i < 4; i++) fill.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 25));
+        int[] rh = { 52, 52, 52, 52, 40, 40 };
+        foreach (int h in rh) fill.RowStyles.Add(new RowStyle(SizeType.Absolute, h));
+        cbStick = new RoundCombo { Size = new Size(100, 28) };
         cbStick.DropDownStyle = ComboBoxStyle.DropDown;        // 可手動打字篩選
         cbStick.TextUpdate += delegate { StickTyped(); };
         cbStick.Leave += delegate { StickLeave(); };
@@ -4456,8 +4479,8 @@ class MainForm : Form
             { e2.SuppressKeyPress = true; Run(delegate { TryResolveTyped(); }); }
         };
         cbStick.FormattingEnabled = true;
-        cbStick.Format += delegate (object s, ListControlConvertEventArgs e)
-        { Cand c = e.ListItem as Cand; if (c != null) e.Value = c.Label(); };
+        cbStick.Format += delegate (object s3, ListControlConvertEventArgs e3)
+        { Cand c = e3.ListItem as Cand; if (c != null) e3.Value = c.Label(); };
         cbStick.SelectedIndexChanged += delegate
         {
             if (suppressSelect) return;
@@ -4471,22 +4494,23 @@ class MainForm : Form
             for (int i = 0; i < lbCand.Items.Count; i++)
                 if (object.ReferenceEquals(lbCand.Items[i], c.Grp)) { lbCand.SelectedIndex = i; break; }
             suppressSelect = false;
+            SelectBookRow(c);
             Run(delegate { GoToStick(c); });
         };
-        p.Controls.Add(cbStick);
+        fill.Controls.Add(Cell("VMBStick (填在哪一列):打字篩選,或輸入 Code-Stick", cbStick, 28), 0, 0);
+        fill.SetColumnSpan(fill.GetControlFromPosition(0, 0), 3);
+        FlowLayoutPanel gob = new FlowLayoutPanel { Dock = DockStyle.Fill, Margin = new Padding(0), Padding = new Padding(4, 22, 0, 0) };
+        Button go = new RoundButton { Text = "寫入", Size = new Size(70, 32), Margin = new Padding(0, 0, 8, 0) };
+        go.Click += delegate { Run(ApplyFill); };
+        Button clearBtn = new RoundButton { Text = "清除填寫", Size = new Size(90, 32), Margin = new Padding(0, 0, 8, 0) };
+        clearBtn.Click += delegate { Run(ClearFill); };
+        gob.Controls.Add(go); gob.Controls.Add(clearBtn);
+        fill.Controls.Add(gob, 3, 0);
 
         for (int i = 0; i < FillHeaders.Length; i++)
         {
-            int x = (i % 2 == 0) ? 12 : 206;
-            int y = 60 + (i / 2) * 48;
-            p.Controls.Add(L(FillHeaders[i], x, y));
-            TextBox tb = new TextBox { Location = new Point(x, y + 20), Size = new Size(184, 28) };
-            if (i == 8)
-            {
-                tb.Text = FixedVendor;
-                tb.ReadOnly = true;
-                tb.BackColor = Ui.Inset;
-            }
+            TextBox tb = new TextBox { Size = new Size(100, 28) };
+            if (i == 8) { tb.Text = FixedVendor; tb.ReadOnly = true; tb.BackColor = Ui.Inset; }
             else if (FillCues[i].Length > 0) SetCue(tb, FillCues[i]);
             if (i == 7 || i == 9)      // 承商排點日期、ODD Date:輸入 261011 離開欄位時自動變成 2026/10/11
             {
@@ -4494,31 +4518,20 @@ class MainForm : Form
                 tbd.Leave += delegate { string nd = NormalizeDate(tbd.Text.Trim()); if (nd != null) tbd.Text = nd; };
             }
             fb[i] = tb;
-            p.Controls.Add(tb);
+            fill.Controls.Add(Cell(FillHeaders[i], RoundBox.Box(tb), 28), i % 4, 1 + i / 4);
         }
+        TextBox tbSup = new TextBox { Size = new Size(100, 28), Text = DefaultSupply, ReadOnly = true, BackColor = Ui.Inset };
+        fill.Controls.Add(Cell("Supply Status", RoundBox.Box(tbSup), 28), 2, 3);
+        cbSupply = new RoundCombo { Size = new Size(100, 28), DropDownStyle = ComboBoxStyle.DropDown, Visible = false };      // 固定寫入「預排」,不顯示
+        cbSupply.Items.Add(DefaultSupply); cbSupply.Text = DefaultSupply;
 
-        // Supply Status 下拉選單 (可選現有狀態,也可直接輸入)
-        p.Controls.Add(L("Supply Status", 12, 304));
-        cbSupply = new RoundCombo { Location = new Point(12, 324), Size = new Size(112, 28), DropDownStyle = ComboBoxStyle.DropDown };
-        cbSupply.Items.Add(DefaultSupply);
-        cbSupply.Text = DefaultSupply;
-        cbSupply.Visible = false;      // 固定寫入「預排」,畫面上改用和「排點廠商」一樣的唯讀欄位顯示
-        p.Controls.Add(cbSupply);
-        TextBox tbSup = new TextBox { Location = new Point(12, 324), Size = new Size(112, 28), Text = DefaultSupply, ReadOnly = true, BackColor = Ui.Inset };
-        p.Controls.Add(tbSup);
-
-        chkPipe = new RoundCheck { Text = "自動填入管線長度 (差值 + 12~16,取 4 的倍數)", Checked = true, Location = new Point(12, 358), AutoSize = true };
-        chkPipe.CheckedChanged += delegate { UpdatePipePreview(); };
-        p.Controls.Add(chkPipe);
-        lblPipe = new Label { Location = new Point(12, 380), Size = new Size(378, 30), ForeColor = Color.DimGray, Font = new Font("Microsoft JhengHei UI", 9f) };
-        p.Controls.Add(lblPipe);
-
-        // 開Tee:複製選中列的資料,向下插入指定數量;每個 Tee 各自填自己的 Tool Chamber
-        chkTee = new RoundCheck { Text = "開Tee", Location = new Point(12, 414), AutoSize = true };
-        Label lblTee = new Label { Text = "開Tee數量", Location = new Point(86, 417), AutoSize = true };
-        numTee = new NumericUpDown { Minimum = 0, Maximum = 12, Value = 3, Location = new Point(176, 412), Size = new Size(64, 28), Enabled = false };
-        Label lblTeeHint = new Label { Text = "各 Tee 的 Tool Chamber:", Location = new Point(250, 417), AutoSize = true, ForeColor = Color.DimGray, Font = new Font("Microsoft JhengHei UI", 8.5f) };
-        pnlTee = new Panel { Location = new Point(12, 444), Size = new Size(378, 66), AutoScroll = true, Visible = false };
+        // 開Tee
+        FlowLayoutPanel teeRow = new FlowLayoutPanel { Dock = DockStyle.Fill, Margin = new Padding(0), Padding = new Padding(4, 6, 0, 0), WrapContents = false };
+        chkTee = new RoundCheck { Text = "開Tee", AutoSize = true, Margin = new Padding(0, 4, 10, 0) };
+        Label lblTee = new Label { Text = "數量", AutoSize = true, Margin = new Padding(0, 8, 4, 0) };
+        numTee = new NumericUpDown { Minimum = 0, Maximum = 12, Value = 3, Size = new Size(60, 28), Enabled = false, Margin = new Padding(0, 2, 12, 0) };
+        Label lblTeeHint = new Label { Text = "各 Tee 的 Tool Chamber:", AutoSize = true, Margin = new Padding(0, 8, 6, 0), ForeColor = Color.DimGray, Font = new Font("Microsoft JhengHei UI", 8.5f) };
+        pnlTee = new FlowLayoutPanel { Size = new Size(560, 34), Margin = new Padding(0), WrapContents = false, Visible = false };
         chkTee.CheckedChanged += delegate
         {
             numTee.Enabled = chkTee.Checked;
@@ -4528,24 +4541,108 @@ class MainForm : Form
         };
         numTee.ValueChanged += delegate { RebuildTeeBoxes(); };
         numTee.Leave += delegate { RebuildTeeBoxes(); };
-        p.Controls.Add(chkTee); p.Controls.Add(lblTee); p.Controls.Add(numTee); p.Controls.Add(lblTeeHint); p.Controls.Add(pnlTee);
+        teeRow.Controls.Add(chkTee); teeRow.Controls.Add(lblTee); teeRow.Controls.Add(numTee); teeRow.Controls.Add(lblTeeHint); teeRow.Controls.Add(pnlTee);
+        fill.Controls.Add(teeRow, 0, 4); fill.SetColumnSpan(teeRow, 4);
 
-        Button go = new RoundButton { Text = "寫入", Location = new Point(130, 322), Size = new Size(60, 32) };
-        go.Click += delegate { Run(ApplyFill); };
-        p.Controls.Add(go);
-        Button clearBtn = new RoundButton { Text = "清除填寫", Location = new Point(194, 322), Size = new Size(76, 32) };
-        clearBtn.Click += delegate { Run(ClearFill); };
-        p.Controls.Add(clearBtn);
-        Button clearFilterBtn = new RoundButton { Text = "清除篩選", Location = new Point(274, 322), Size = new Size(76, 32) };
-        clearFilterBtn.Click += delegate { Run(ClearFilter); };
-        p.Controls.Add(clearFilterBtn);
+        // 管線長度
+        Panel pipeRow = new Panel { Dock = DockStyle.Fill, Margin = new Padding(0) };
+        chkPipe = new RoundCheck { Text = "自動填入管線長度 (差值 + 12~16,取 4 的倍數)", Checked = true, Location = new Point(4, 4), AutoSize = true };
+        chkPipe.CheckedChanged += delegate { UpdatePipePreview(); };
+        lblPipe = new Label { Location = new Point(4, 26), Size = new Size(900, 20), ForeColor = Color.DimGray, Font = new Font("Microsoft JhengHei UI", 9f), Anchor = AnchorStyles.Left | AnchorStyles.Right | AnchorStyles.Top };
+        pipeRow.Controls.Add(chkPipe); pipeRow.Controls.Add(lblPipe);
+        fill.Controls.Add(pipeRow, 0, 5); fill.SetColumnSpan(pipeRow, 4);
+        root.Controls.Add(fill, 0, 2);
 
-        p.Controls.Add(new Label
+        // --- 第 4 列:清單標題與翻頁 ---
+        Panel head = new Panel { Dock = DockStyle.Fill, Margin = new Padding(0) };
+        lblCand = new Label { Text = "Book 點位清單", Location = new Point(6, 4), AutoSize = true, ForeColor = Ui.Teal, Font = new Font("Microsoft JhengHei UI", 9.5f, FontStyle.Bold) };
+        btnCandDown = new RoundButton { Arrow = 2, Text = "", Size = new Size(26, 22), Enabled = false, Anchor = AnchorStyles.Top | AnchorStyles.Right };
+        btnCandUp = new RoundButton { Arrow = 1, Text = "", Size = new Size(26, 22), Enabled = false, Anchor = AnchorStyles.Top | AnchorStyles.Right };
+        head.Resize += delegate { btnCandDown.Location = new Point(head.Width - 34, 2); btnCandUp.Location = new Point(head.Width - 64, 2); };
+        btnCandUp.Click += delegate { ShowCandPage(candPage - 1); };
+        btnCandDown.Click += delegate { ShowCandPage(candPage + 1); };
+        ToolTip tipC = new ToolTip(); tipC.SetToolTip(btnCandUp, "上 10 組"); tipC.SetToolTip(btnCandDown, "下 10 組");
+        head.Controls.Add(lblCand); head.Controls.Add(btnCandUp); head.Controls.Add(btnCandDown);
+        root.Controls.Add(head, 0, 3);
+
+        // --- 第 5 列:Book 點位清單 ---
+        lvBook = new ListView { View = View.Details, FullRowSelect = true, HideSelection = false, MultiSelect = false, Font = new Font("Microsoft JhengHei UI", 9.5f), OwnerDraw = false };
+        string[] bc = { "GAS Name", "[VMB][Submain]Code", "VMBStick", "VMB Area", "VMB SCADA Status", "Tool Code", "差值" };
+        foreach (string h in bc) lvBook.Columns.Add(h, 100);
+        float[] bw = { 14, 25, 9, 17, 13, 14, 8 };
+        EventHandler fit = delegate
         {
-            Text = "開Tee:選中列也會填入以上內容,Tool Chamber 固定 V.P;新列的 VMBStick 為空才依序填 1、2、3…",
-            Location = new Point(12, 512), Size = new Size(378, 32), ForeColor = Color.DimGray, Font = new Font("Microsoft JhengHei UI", 8f)
-        });
+            int tot = Math.Max(200, lvBook.ClientSize.Width - SystemInformation.VerticalScrollBarWidth - 2);
+            for (int i = 0; i < bw.Length && i < lvBook.Columns.Count; i++) lvBook.Columns[i].Width = (int)(tot * bw[i] / 100f);
+        };
+        lvBook.SizeChanged += fit;
+        lvBook.SelectedIndexChanged += delegate
+        {
+            if (suppressBook || lvBook.SelectedItems.Count == 0) return;
+            Cand c = lvBook.SelectedItems[0].Tag as Cand;
+            if (c == null) return;
+            suppressSelect = true;
+            lbCand.SelectedIndex = -1;
+            for (int i = 0; i < lbCand.Items.Count; i++)
+                if (object.ReferenceEquals(lbCand.Items[i], c.Grp)) { lbCand.SelectedIndex = i; break; }
+            SelectStick(c);
+            suppressSelect = false;
+            UpdatePipePreview();
+            SetStatus(true, "已選 " + c.Code + (c.Stick.Length > 0 ? "-" + c.Stick : "") + ",VMBStick 欄已帶入。");
+            Run(delegate { GoToStick(c); });
+        };
+        Control lvBox = RoundBox.Box(lvBook);
+        lvBox.Dock = DockStyle.Fill; lvBox.Margin = new Padding(4, 0, 4, 4);
+        root.Controls.Add(lvBox, 0, 4);
+
+        // 舊的「最近 10 組閥箱」清單改成看不見的資料來源 (保留選取邏輯),畫面上由 Book 點位清單顯示
+        lbCand = new ListBox { Visible = false };
+        lbCand.SelectedIndexChanged += delegate
+        {
+            if (suppressSelect) return;
+            Group g = lbCand.SelectedItem as Group;
+            if (g == null || g.Sticks.Count == 0) return;
+            Cand c = g.Sticks[0];   // 預設選該閥箱剩餘的第一個 Stick
+            SelectStick(c);
+            UpdatePipePreview();
+            SelectBookRow(c);
+            SetStatus(true, "已選 " + g.Code + ",VMBStick 預設為「" + (c.Stick.Length > 0 ? c.Stick : c.Code) + "」。");
+            Run(delegate { GoToStick(c); });
+        };
+        p.Controls.Add(lbCand);
+        IntPtr hh = lbCand.Handle;       // 先建立控制代碼,程式指定選取時才會觸發事件
         UpdatePipePreview();
+    }
+
+    // 依目前的資料 (已篩選的列,或最近閥箱這一頁) 重畫清單
+    void FillBookList(List<Cand> rows)
+    {
+        if (lvBook == null) return;
+        suppressBook = true;
+        lvBook.BeginUpdate();
+        lvBook.Items.Clear();
+        int n = 0;
+        foreach (Cand c in rows)
+        {
+            ListViewItem it = new ListViewItem(c.Gas) { Tag = c, UseItemStyleForSubItems = false };
+            ListViewItem.ListViewSubItem sc = it.SubItems.Add(c.Code); sc.ForeColor = Color.FromArgb(0xC0, 0x00, 0x00);      // [VMB][Submain]Code 紅字 (和 Book 一樣)
+            it.SubItems.Add(c.Stick); it.SubItems.Add(c.Area); it.SubItems.Add(c.Scada);
+            it.SubItems.Add(c.Tool.Length > 0 ? c.Tool : "空");
+            it.SubItems.Add(c.Dist >= 0 ? c.Dist.ToString() : (c.Grp != null && c.Grp.Dist >= 0 ? c.Grp.Dist.ToString() : ""));
+            lvBook.Items.Add(it);
+            if (++n >= 3000) break;
+        }
+        lvBook.EndUpdate();
+        suppressBook = false;
+    }
+
+    void SelectBookRow(Cand c)
+    {
+        if (lvBook == null) return;
+        suppressBook = true;
+        foreach (ListViewItem it in lvBook.Items)
+            if (object.ReferenceEquals(it.Tag, c)) { it.Selected = true; it.EnsureVisible(); break; }
+        suppressBook = false;
     }
 
     // 依「開Tee數量」重建每個 Tee 的 Tool Chamber 填寫格 (保留已填的內容)
@@ -4563,9 +4660,10 @@ class MainForm : Form
         teeBoxes.Clear();
         for (int k = 0; k < n; k++)
         {
-            TextBox tb = new TextBox { Location = new Point((k % 4) * 94, (k / 4) * 34), Size = new Size(90, 28), Text = k < old.Count ? old[k] : "" };
+            TextBox tb = new TextBox { Size = new Size(100, 28), Text = k < old.Count ? old[k] : "" };
             SetCue(tb, "Tee " + (k + 1));
-            pnlTee.Controls.Add(RoundBox.Box(tb));
+            Control bx = RoundBox.Box(tb); bx.Margin = new Padding(0, 0, 6, 0);
+            pnlTee.Controls.Add(bx);
             teeBoxes.Add(tb);
         }
         pnlTee.ResumeLayout();
@@ -4697,7 +4795,7 @@ class MainForm : Form
         catch (Exception ex) { SetStatus(false, "讀取已供氣機台失敗:" + ex.Message); return; }
         supplyFile = f;
         supplyCard.FileName = f.FileName; supplyCard.Invalidate();
-        tabs.SelectedIndex = 5;
+        tabs.SelectedIndex = 4;
         RunSupplyCompare();
     }
 
@@ -5256,6 +5354,7 @@ class MainForm : Form
                 // TUMs xlsx:同時當作表單讀入 (表單填入頁可直接使用)
                 SgForm f = SgForm.Load(path);
                 form = f; formCard.FileName = f.FileName; formCard.Invalidate();
+                if (topTums != null) { topTums.FileName = f.FileName; topTums.Invalidate(); }
                 d = PdfDrawing.FromForm(f);
             }
         }
@@ -5493,7 +5592,7 @@ class MainForm : Form
     {
         fillDone = true;
         autoGas = false;
-        tabs.SelectedIndex = 3;
+        tabs.SelectedIndex = 2;
         RefreshSteps();
         SetStatus(true, note + "單線圖上的氣體都已處理完,步驟 3 完成,已跳到「機台點位資訊」。");
     }
@@ -6050,6 +6149,7 @@ class MainForm : Form
         cl.Click += delegate
         {
             form = null; bookFile = null; usageFile = null; cmp.Clear(); lvForm.Items.Clear();
+            if (topTums != null) { topTums.FileName = ""; topTums.Invalidate(); topBook.FileName = ""; topBook.Invalidate(); topUsage.FileName = ""; topUsage.Invalidate(); }
             formCard.FileName = ""; formCard.Invalidate(); bookCard.FileName = ""; bookCard.Invalidate();
             bookCard2.FileName = ""; bookCard2.Invalidate(); usageCard.FileName = ""; usageCard.Invalidate();
             lblFormInfo.Text = ""; lblFormDetail.Text = ""; lblUsage.Text = "";
@@ -6081,6 +6181,7 @@ class MainForm : Form
     void SetBookCards(string name)
     {
         bookCard.FileName = name; bookCard.Invalidate();
+        if (topBook != null) { topBook.FileName = name; topBook.Invalidate(); }
         bookCard2.FileName = name; bookCard2.Invalidate();
         if (bookCard3 != null) { bookCard3.FileName = name; bookCard3.Invalidate(); }
     }
@@ -6100,7 +6201,8 @@ class MainForm : Form
         catch (Exception ex) { SetStatus(false, "讀取使用率檔失敗:" + ex.Message); return; }
         usageFile = u;
         usageCard.FileName = u.FileName; usageCard.Invalidate();
-        tabs.SelectedIndex = 3;
+        if (topUsage != null) { topUsage.FileName = u.FileName; topUsage.Invalidate(); }
+        tabs.SelectedIndex = 2;
         SyncUsageFields();
         lblUsage.Text = "已讀取 (" + u.Family + "),變更說明分頁:" + u.LogSheet;
         SetStatus(true, "已讀取使用率檔 " + u.Family + "。請確認機台碼、排點日期,按「寫入使用率」。");
@@ -6242,7 +6344,8 @@ class MainForm : Form
         catch (Exception ex) { SetStatus(false, "讀取表單失敗:" + ex.Message); return; }
         form = f;
         formCard.FileName = f.FileName; formCard.Invalidate();
-        tabs.SelectedIndex = 4;
+        if (topTums != null) { topTums.FileName = f.FileName; topTums.Invalidate(); }
+        tabs.SelectedIndex = 3;
         RunFormCompare();
     }
 
@@ -6264,13 +6367,16 @@ class MainForm : Form
         bookFile = b;
         OfflineBook.Path = b.Path; OfflineBook.Sheet = b.Sheet; OfflineBook.Reset();
         SetBookCards(b.FileName);
-        if (tabs.SelectedIndex == 5)       // 在「更新資訊」頁拖入的 Book:留在這一頁,和已供氣機台比對
+        if (tabs.SelectedIndex == 4)       // 在「更新資訊」頁拖入的 Book:留在這一頁,和已供氣機台比對
         {
             if (supplyFile != null) RunSupplyCompare();
             else SetStatus(true, "已讀取 Book「" + b.Sheet + "」" + b.Rows.Count + " 個點位。請再拖入已供氣機台。");
             return;
         }
-        tabs.SelectedIndex = 3;
+        bool onMain = tabs.SelectedIndex == 1;       // 在主頁拖入:留在主頁
+        if (!onMain) tabs.SelectedIndex = 2;
+        if (OfflineBook.Active) { try { ReloadLists(); } catch (Exception) { } }
+        if (onMain) { SetStatus(true, "已讀取 Book「" + b.Sheet + "」" + b.Rows.Count + " 個點位。可以篩選了。"); return; }
         if (form != null) RunFormCompare();
         else SetStatus(true, "已讀取 Book「" + b.Sheet + "」" + b.Rows.Count + " 個點位。請再拖入表單。");
     }
@@ -7173,6 +7279,7 @@ class MainForm : Form
         Cand c = new Cand();
         c.Row = row; c.Code = sd.Cell(row, cCode); c.Stick = sd.Cell(row, cStick);
         { int cT0; c.Tool = sd.Find("Source /Tool Code", out cT0) ? sd.Cell(row, cT0).Trim() : ""; }
+        FillMeta(c, sd, row);
         if (IsForbiddenStick(c.Stick)) { SetStatus(false, "VMBStick「" + c.Stick + "」禁止使用 (VE、V0、V1)。"); return false; }
 
         // 差值:用篩選頁輸入的柱位;沒填就用這一頁的「機台柱位」
@@ -7202,6 +7309,15 @@ class MainForm : Form
         if (cbStick.Text.Trim().Length > 0) Run(delegate { TryResolveTyped(); });
     }
 
+
+    // 補上清單要顯示的欄位 (GAS Name、VMB Area、VMB SCADA Status)
+    static void FillMeta(Cand c, SheetData sd, int r)
+    {
+        int k;
+        if (sd.Find("GAS Name", out k)) c.Gas = sd.Cell(r, k);
+        if (sd.Find("VMB Area", out k)) c.Area = sd.Cell(r, k);
+        if (sd.Find("VMB Scada Status", out k)) c.Scada = sd.Cell(r, k);
+    }
     void SetPool(List<Cand> rows)
     {
         pool = rows;
@@ -7213,7 +7329,8 @@ class MainForm : Form
         stickBusy = false;
         lbCand.Items.Clear();
         candRanked = new List<Group>(); btnCandUp.Enabled = false; btnCandDown.Enabled = false;
-        lblCand.Text = "最近 10 組閥箱 (差值小優先、其次剩餘少的)";
+        lblCand.Text = "Book 點位清單 (已篩選 " + rows.Count + " 筆)";
+        FillBookList(rows);
         suppressSelect = false;
         UpdatePipePreview();
     }
@@ -7251,7 +7368,7 @@ class MainForm : Form
         int cTl; if (!sd.Find("Source /Tool Code", out cTl)) cTl = 0;
         foreach (int r in matchedRows)
         {
-            Cand c = new Cand(); c.Row = r; c.Code = sd.Cell(r, cCode); c.Stick = sd.Cell(r, cStick); c.Tool = (cTl > 0 ? sd.Cell(r, cTl) : "").Trim();
+            Cand c = new Cand(); c.Row = r; c.Code = sd.Cell(r, cCode); c.Stick = sd.Cell(r, cStick); c.Tool = (cTl > 0 ? sd.Cell(r, cTl) : "").Trim(); FillMeta(c, sd, r);
             int d0; bool s0;
             c.NoPos = !CodeDist(c.Code, 0, 'a', false, out d0, out s0);
             rows.Add(c);
@@ -7340,7 +7457,7 @@ class MainForm : Form
         int cTl; if (!sd.Find("Source /Tool Code", out cTl)) cTl = 0;
         foreach (int r in matchedRows)
         {
-            Cand c = new Cand(); c.Row = r; c.Code = sd.Cell(r, cCode); c.Stick = sd.Cell(r, cStick); c.Tool = (cTl > 0 ? sd.Cell(r, cTl) : "").Trim();
+            Cand c = new Cand(); c.Row = r; c.Code = sd.Cell(r, cCode); c.Stick = sd.Cell(r, cStick); c.Tool = (cTl > 0 ? sd.Cell(r, cTl) : "").Trim(); FillMeta(c, sd, r);
             int dd; bool single;
             bool parsed = CodeDist(c.Code, pn, pl, hasPos, out dd, out single);
             c.Single = parsed && single;
@@ -7414,7 +7531,10 @@ class MainForm : Form
         for (int i = page * 10; i < Math.Min(n, page * 10 + 10); i++) lbCand.Items.Add(candRanked[i]);
         suppressSelect = false;
         btnCandUp.Enabled = page > 0; btnCandDown.Enabled = page < pages - 1;
-        lblCand.Text = n == 0 ? "最近 10 組閥箱 (差值小優先、其次剩餘少的)"
+        List<Cand> shown = new List<Cand>();
+        foreach (object go in lbCand.Items) { Group gg = go as Group; if (gg != null) shown.AddRange(gg.Sticks); }
+        FillBookList(shown);
+        lblCand.Text = n == 0 ? "Book 點位清單"
             : "最近閥箱 第 " + (page * 10 + 1) + "~" + Math.Min(n, page * 10 + 10) + " 組 / 共 " + n + " 組 (差值小優先)";
         if (select && lbCand.Items.Count > 0) lbCand.SelectedIndex = 0;
     }
@@ -7535,7 +7655,7 @@ class MainForm : Form
             bool clip = true; try { Clipboard.SetImage(bmp); } catch (Exception) { clip = false; }
             SetStatus(true, "已輸出使用率圖片:" + path + (clip ? ",並複製到剪貼簿。" : "。(剪貼簿複製失敗)"));
         }
-        usagePicDone = true; tabs.SelectedIndex = 4; RefreshSteps();      // 步驟 4 完成,跳到步驟 5
+        usagePicDone = true; tabs.SelectedIndex = 3; RefreshSteps();      // 步驟 4 完成,跳到步驟 5
     }
 
     void ClearFilter()
