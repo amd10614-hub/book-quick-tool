@@ -11,8 +11,8 @@ using System.Windows.Forms;
 [assembly: AssemblyTitle("Quick book")]
 [assembly: AssemblyProduct("Quick book")]
 [assembly: AssemblyDescription("Excel 輔助工具:VMB 點位的篩選、填寫與整理")]
-[assembly: AssemblyVersion("1.17.0.0")]
-[assembly: AssemblyFileVersion("1.17.0.0")]
+[assembly: AssemblyVersion("1.18.0.0")]
+[assembly: AssemblyFileVersion("1.18.0.0")]
 [assembly: AssemblyCompany("Quick book")]
 [assembly: AssemblyCopyright("Quick book")]
 [assembly: AssemblyTrademark("")]
@@ -4448,7 +4448,7 @@ class MainForm : Form
     Label lblPipe;
     const string NoChange = "(不變更)";
     const string DefaultSupply = "預排";   // 自動填寫分頁 Supply Status 的預設值
-    const string AppVersion = "A 1.17";     // 版本顯示 (視窗右上角),改版時修改這裡
+    const string AppVersion = "A 1.18";     // 版本顯示 (視窗右上角),改版時修改這裡
     TextBox tbToolQ, tbSupDate, tbSupTools;
     PdfDrawing pdf;                 // 匯入的單線圖
     List<string> pdfGases;          // 單線圖上的氣體 (GAS Name 只能選這些;null = 不限制)
@@ -4791,8 +4791,8 @@ class MainForm : Form
         b2.Anchor = AnchorStyles.Right | AnchorStyles.Top; b2.Margin = new Padding(0, 4, 4, 0);
         flt.Controls.Add(b2, 4, 1);
         // 兩個檢查放在視窗右上角
-        chkRemBtn.Anchor = AnchorStyles.Top | AnchorStyles.Right; chkRemBtn.Location = new Point(1052 - 124, 4); chkRemBtn.Size = new Size(124, 30);
-        chkArea.Anchor = AnchorStyles.Top | AnchorStyles.Right; chkArea.Location = new Point(1052 - 124 - 8 - 92, 4); chkArea.Size = new Size(92, 30);
+        chkRemBtn.Anchor = AnchorStyles.Top | AnchorStyles.Right; chkRemBtn.Location = new Point(1052 - 124, 12); chkRemBtn.Size = new Size(124, 30);
+        chkArea.Anchor = AnchorStyles.Top | AnchorStyles.Right; chkArea.Location = new Point(1052 - 124 - 8 - 92, 12); chkArea.Size = new Size(92, 30);
         Controls.Add(chkRemBtn); Controls.Add(chkArea); chkRemBtn.BringToFront(); chkArea.BringToFront();
         tabs.SelectedIndexChanged += delegate { bool onMain = tabs.SelectedIndex == 0; chkRemBtn.Visible = onMain; chkArea.Visible = onMain; };
         root.Controls.Add(flt, 0, 1);
