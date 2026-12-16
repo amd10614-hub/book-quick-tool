@@ -11,8 +11,8 @@ using System.Windows.Forms;
 [assembly: AssemblyTitle("Quick book")]
 [assembly: AssemblyProduct("Quick book")]
 [assembly: AssemblyDescription("Excel 輔助工具:VMB 點位的篩選、填寫與整理")]
-[assembly: AssemblyVersion("1.1.0.0")]
-[assembly: AssemblyFileVersion("1.1.0.0")]
+[assembly: AssemblyVersion("1.2.0.0")]
+[assembly: AssemblyFileVersion("1.2.0.0")]
 [assembly: AssemblyCompany("Quick book")]
 [assembly: AssemblyCopyright("Quick book")]
 [assembly: AssemblyTrademark("")]
@@ -4122,7 +4122,7 @@ class MainForm : Form
     Label lblPipe;
     const string NoChange = "(不變更)";
     const string DefaultSupply = "預排";   // 自動填寫分頁 Supply Status 的預設值
-    const string AppVersion = "A 1.01";     // 版本顯示 (視窗右上角),改版時修改這裡
+    const string AppVersion = "A 1.02";     // 版本顯示 (視窗右上角),改版時修改這裡
     TextBox tbToolQ, tbSupDate, tbSupTools;
     PdfDrawing pdf;                 // 匯入的單線圖
     List<string> pdfGases;          // 單線圖上的氣體 (GAS Name 只能選這些;null = 不限制)
@@ -5729,10 +5729,10 @@ class MainForm : Form
 
         TableLayoutPanel root = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 4, Padding = new Padding(10, 10, 10, 4) };
         root.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
-        root.RowStyles.Add(new RowStyle(SizeType.Absolute, 46));
-        root.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
-        root.RowStyles.Add(new RowStyle(SizeType.Absolute, 84));
-        root.RowStyles.Add(new RowStyle(SizeType.Absolute, 176));
+        root.RowStyles.Add(new RowStyle(SizeType.Absolute, 168));     // 使用率 | Mail
+        root.RowStyles.Add(new RowStyle(SizeType.Absolute, 46));      // 表單工具列
+        root.RowStyles.Add(new RowStyle(SizeType.Percent, 100));      // 表單清單
+        root.RowStyles.Add(new RowStyle(SizeType.Absolute, 84));      // 說明
         p.Controls.Add(root);
 
         // 1. 工具列
@@ -5742,8 +5742,6 @@ class MainForm : Form
         wr.Click += delegate { Run(WriteFormToExcel); };
         Button re = new RoundButton { Text = "重新比對", Size = new Size(110, 34), Margin = new Padding(0, 2, 8, 0) };
         re.Click += delegate { Run(RunFormCompare); };
-        Button pic = new RoundButton { Text = "輸出機台點位圖片", Size = new Size(150, 34), Margin = new Padding(0, 2, 8, 0) };
-        pic.Click += delegate { Run(delegate { ExportBookPicture("tool"); }); };
         Button cl = new RoundButton { Text = "全部清除", Size = new Size(110, 34), Margin = new Padding(0, 2, 8, 0) };
         cl.Click += delegate
         {
@@ -5752,8 +5750,8 @@ class MainForm : Form
             formCard.FileName = ""; bookCard.FileName = ""; bookCard2.FileName = ""; usageCard.FileName = "";
             lblFormInfo.Text = ""; lblFormDetail.Text = ""; lblUsage.Text = "";
         };
-        bar.Controls.Add(t1); bar.Controls.Add(wr); bar.Controls.Add(re); bar.Controls.Add(pic); bar.Controls.Add(cl);
-        root.Controls.Add(bar, 0, 0);
+        bar.Controls.Add(t1); bar.Controls.Add(wr); bar.Controls.Add(re); bar.Controls.Add(cl);
+        root.Controls.Add(bar, 0, 1);
 
         // 2. 表單清單 (滿版)
         lvForm = new ListView { View = View.Details, FullRowSelect = true, HideSelection = false, MultiSelect = true, Font = new Font("Microsoft JhengHei UI", 9.5f) };
@@ -5767,7 +5765,7 @@ class MainForm : Form
             for (int i = 0; i < 5; i++) lvForm.Columns[i].Width = (int)(tot * fw2[i] / 100f);
         };
         Control bxF = RoundBox.Box(lvForm); bxF.Dock = DockStyle.Fill; bxF.Margin = new Padding(0, 4, 0, 4);
-        root.Controls.Add(bxF, 0, 1);
+        root.Controls.Add(bxF, 0, 2);
 
         // 3. 說明
         TableLayoutPanel info = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 2, RowCount = 1, Margin = new Padding(0) };
@@ -5775,7 +5773,7 @@ class MainForm : Form
         lblFormInfo = new NoteBox { Dock = DockStyle.Fill, Margin = new Padding(0, 0, 6, 0) };
         lblFormDetail = new NoteBox { Dock = DockStyle.Fill, Margin = new Padding(6, 0, 0, 0) };
         info.Controls.Add(lblFormInfo, 0, 0); info.Controls.Add(lblFormDetail, 1, 0);
-        root.Controls.Add(info, 0, 2);
+        root.Controls.Add(info, 0, 3);
 
         // 4. 下排:使用率 | Mail
         TableLayoutPanel low = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 2, RowCount = 1, Margin = new Padding(0) };
@@ -5783,7 +5781,7 @@ class MainForm : Form
         Panel U = new Panel { Dock = DockStyle.Fill, Margin = new Padding(0, 0, 8, 0) };
         Panel M = new Panel { Dock = DockStyle.Fill, Margin = new Padding(8, 0, 0, 0) };
         low.Controls.Add(U, 0, 0); low.Controls.Add(M, 1, 0);
-        root.Controls.Add(low, 0, 3);
+        root.Controls.Add(low, 0, 0);
 
         U.Controls.Add(new Panel { Location = new Point(0, 0), Size = new Size(2000, 1), BackColor = Ui.Line, Anchor = ALR });
         U.Controls.Add(HeadLabel("使用率表單填入", 0, 10));
@@ -5797,8 +5795,10 @@ class MainForm : Form
         wu.Click += delegate { Run(WriteUsage); };
         Button wuImg = new RoundButton { Text = "輸出使用率圖片", Location = new Point(138, 84), Size = new Size(150, 34) };
         wuImg.Click += delegate { Run(ExportUsagePicture); };
-        U.Controls.Add(wu); U.Controls.Add(wuImg);
-        lblUsage = new NoteBox { Location = new Point(0, 124), Size = new Size(470, 40), Anchor = ALR };
+        Button picU = new RoundButton { Text = "輸出機台點位圖片", Location = new Point(296, 84), Size = new Size(150, 34) };
+        picU.Click += delegate { Run(delegate { ExportBookPicture("tool"); }); };
+        U.Controls.Add(wu); U.Controls.Add(wuImg); U.Controls.Add(picU);
+        lblUsage = new NoteBox { Location = new Point(0, 124), Size = new Size(470, 38), Anchor = ALR };
         U.Controls.Add(lblUsage);
 
         M.Controls.Add(new Panel { Location = new Point(0, 0), Size = new Size(2000, 1), BackColor = Ui.Line, Anchor = ALR });
