@@ -11,8 +11,8 @@ using System.Windows.Forms;
 [assembly: AssemblyTitle("Quick book")]
 [assembly: AssemblyProduct("Quick book")]
 [assembly: AssemblyDescription("Excel 輔助工具:VMB 點位的篩選、填寫與整理")]
-[assembly: AssemblyVersion("1.11.0.0")]
-[assembly: AssemblyFileVersion("1.11.0.0")]
+[assembly: AssemblyVersion("1.12.0.0")]
+[assembly: AssemblyFileVersion("1.12.0.0")]
 [assembly: AssemblyCompany("Quick book")]
 [assembly: AssemblyCopyright("Quick book")]
 [assembly: AssemblyTrademark("")]
@@ -4366,7 +4366,7 @@ class MainForm : Form
     Label lblPipe;
     const string NoChange = "(不變更)";
     const string DefaultSupply = "預排";   // 自動填寫分頁 Supply Status 的預設值
-    const string AppVersion = "A 1.11";     // 版本顯示 (視窗右上角),改版時修改這裡
+    const string AppVersion = "A 1.12";     // 版本顯示 (視窗右上角),改版時修改這裡
     TextBox tbToolQ, tbSupDate, tbSupTools;
     PdfDrawing pdf;                 // 匯入的單線圖
     List<string> pdfGases;          // 單線圖上的氣體 (GAS Name 只能選這些;null = 不限制)
@@ -7736,7 +7736,7 @@ class MainForm : Form
         using (Graphics g = Graphics.FromImage(bmp))
         {
             g.Clear(Color.White);
-            g.TextRenderingHint = System.Drawing.Text.TextRenderingHint.ClearTypeGridFit;
+            g.TextRenderingHint = System.Drawing.Text.TextRenderingHint.AntiAliasGridFit;
             using (Pen grid = new Pen(Color.FromArgb(0xBF, 0xBF, 0xBF)))
             using (Font f0 = new Font("Microsoft JhengHei UI", 9f))
             {
@@ -7760,9 +7760,14 @@ class MainForm : Form
                         {
                             FontStyle fs = (cf.Bold ? FontStyle.Bold : FontStyle.Regular) | (cf.Italic ? FontStyle.Italic : FontStyle.Regular);
                             using (Font f = MakeFont(cf.Name, cf.Size, fs))
-                                TextRenderer.DrawText(g, t, f, new Rectangle(x + 2, y, w[j] - 4, h[i]), cf.Fore,
-                                    (cf.Align == 1 ? TextFormatFlags.HorizontalCenter : cf.Align == 2 ? TextFormatFlags.Right : (v is double ? TextFormatFlags.Right : TextFormatFlags.Left))
-                                    | TextFormatFlags.VerticalCenter | (cf.Wrap ? TextFormatFlags.WordBreak : (TextFormatFlags.EndEllipsis | TextFormatFlags.SingleLine)));
+                            using (SolidBrush tb = new SolidBrush(cf.Fore))
+                            using (StringFormat sf = new StringFormat())
+                            {
+                                sf.Alignment = cf.Align == 1 ? StringAlignment.Center : (cf.Align == 2 || (cf.Align == 0 && v is double)) ? StringAlignment.Far : StringAlignment.Near;
+                                sf.LineAlignment = StringAlignment.Center;
+                                if (!cf.Wrap) { sf.FormatFlags = StringFormatFlags.NoWrap; sf.Trimming = StringTrimming.EllipsisCharacter; }
+                                g.DrawString(t, f, tb, new RectangleF(x + 2, y, w[j] - 4, h[i]), sf);
+                            }
                         }
                         x += w[j];
                     }
