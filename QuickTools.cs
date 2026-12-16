@@ -11,8 +11,8 @@ using System.Windows.Forms;
 [assembly: AssemblyTitle("Quick book")]
 [assembly: AssemblyProduct("Quick book")]
 [assembly: AssemblyDescription("Excel 輔助工具:VMB 點位的篩選、填寫與整理")]
-[assembly: AssemblyVersion("2.45.0.0")]
-[assembly: AssemblyFileVersion("2.45.0.0")]
+[assembly: AssemblyVersion("2.46.0.0")]
+[assembly: AssemblyFileVersion("2.46.0.0")]
 [assembly: AssemblyCompany("Quick book")]
 [assembly: AssemblyCopyright("Quick book")]
 [assembly: AssemblyTrademark("")]
@@ -129,6 +129,9 @@ class SheetData
         if (Alias.TryGetValue(Norm(header), out al))
             foreach (string a in al)
                 if (Col.TryGetValue(Norm(a), out c)) return true;
+        if (Norm(header) == Norm("VMB Code"))          // 標題被改過一點 (多了符號、換行、備註…) 時,用關鍵字找
+            foreach (KeyValuePair<string, int> kv in Col)
+                if (kv.Key.Contains("submain") || kv.Key.Contains("takeoffor") || (kv.Key.Contains("vmb") && kv.Key.Contains("code") && !kv.Key.Contains("stick"))) { c = kv.Value; return true; }
         c = 0;
         return false;
     }
@@ -179,7 +182,7 @@ class SheetData
         foreach (string k in keys) set.Add(Norm(k));
 
         int best = -1, bestCnt = 0;
-        for (int i = 0; i < Math.Min(sd.NR, 50); i++)
+        for (int i = 0; i < Math.Min(sd.NR, 200); i++)
         {
             int cnt = 0;
             for (int j = 0; j < sd.NC; j++) if (set.Contains(Norm(Txt(sd.V[i, j])))) cnt++;
@@ -3946,7 +3949,7 @@ class MainForm : Form
     Label lblPipe;
     const string NoChange = "(不變更)";
     const string DefaultSupply = "預排";   // 自動填寫分頁 Supply Status 的預設值
-    const string AppVersion = "B 2.45";     // 版本顯示 (視窗右上角),改版時修改這裡
+    const string AppVersion = "B 2.46";     // 版本顯示 (視窗右上角),改版時修改這裡
     TextBox tbToolQ, tbSupDate, tbSupTools;
     PdfDrawing pdf;                 // 匯入的單線圖
     List<string> pdfGases;          // 單線圖上的氣體 (GAS Name 只能選這些;null = 不限制)
