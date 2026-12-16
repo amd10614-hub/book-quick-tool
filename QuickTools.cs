@@ -11,8 +11,8 @@ using System.Windows.Forms;
 [assembly: AssemblyTitle("Quick book")]
 [assembly: AssemblyProduct("Quick book")]
 [assembly: AssemblyDescription("Excel 輔助工具:VMB 點位的篩選、填寫與整理")]
-[assembly: AssemblyVersion("2.52.0.0")]
-[assembly: AssemblyFileVersion("2.52.0.0")]
+[assembly: AssemblyVersion("1.0.0.0")]
+[assembly: AssemblyFileVersion("1.0.0.0")]
 [assembly: AssemblyCompany("Quick book")]
 [assembly: AssemblyCopyright("Quick book")]
 [assembly: AssemblyTrademark("")]
@@ -4120,7 +4120,7 @@ class MainForm : Form
     Label lblPipe;
     const string NoChange = "(不變更)";
     const string DefaultSupply = "預排";   // 自動填寫分頁 Supply Status 的預設值
-    const string AppVersion = "B 2.52";     // 版本顯示 (視窗右上角),改版時修改這裡
+    const string AppVersion = "A 1.00";     // 版本顯示 (視窗右上角),改版時修改這裡
     TextBox tbToolQ, tbSupDate, tbSupTools;
     PdfDrawing pdf;                 // 匯入的單線圖
     List<string> pdfGases;          // 單線圖上的氣體 (GAS Name 只能選這些;null = 不限制)
@@ -8176,7 +8176,7 @@ class MainForm : Form
                     wc.Encoding = Encoding.UTF8;
                     wc.CachePolicy = new System.Net.Cache.RequestCachePolicy(System.Net.Cache.RequestCacheLevel.BypassCache);
                     wc.Headers[System.Net.HttpRequestHeader.CacheControl] = "no-cache";
-                    string t = wc.DownloadString(UpdBase + "version.txt?t=" + DateTime.UtcNow.Ticks);
+                    string t = wc.DownloadString(UpdBase + "versionA.txt?t=" + DateTime.UtcNow.Ticks);
                     string[] ln = t.Replace("\r", "").Split(new char[] { '\n' });
                     ver = ln[0].Trim();
                     file = ln.Length > 1 ? ln[1].Trim() : "";
@@ -8199,7 +8199,7 @@ class MainForm : Form
             return;
         }
         Version cur, nw;
-        try { cur = new Version(AppVersion.Replace("B ", "").Trim()); nw = new Version(ver); }
+        try { cur = new Version(AppVersion.Replace("A ", "").Trim()); nw = new Version(ver); }
         catch (Exception) { return; }
         if (nw <= cur)
         {
@@ -8211,7 +8211,7 @@ class MainForm : Form
         lblVer.Text = "\u2191 " + ver; lblVer.ForeColor = Ui.Err;                 // 版本號位置顯示有新版
         updTip.SetToolTip(lblVer, "有新版 " + ver + ",點一下更新");
         if (!manual && updDeclined == ver) return;                                  // 選過「否」的版本,不再自動跳視窗
-        if (MessageBox.Show(this, "有新版 " + ver + " (目前 " + AppVersion.Replace("B ", "") + ")。\n\n要現在更新嗎?\n會下載新版 exe 放在同一個資料夾,舊版會自動刪除,程式會自動重開。",
+        if (MessageBox.Show(this, "有新版 " + ver + " (目前 " + AppVersion.Replace("A ", "") + ")。\n\n要現在更新嗎?\n會下載新版 exe 放在同一個資料夾,舊版會自動刪除,程式會自動重開。",
             "Quick book 更新", MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes) { updDeclined = ver; return; }
         DoUpdate(ver, file);
     }
@@ -8232,7 +8232,7 @@ class MainForm : Form
             byte[] data;
             System.Net.ServicePointManager.SecurityProtocol = (System.Net.SecurityProtocolType)3072 | System.Net.SecurityProtocolType.Tls;
             using (System.Net.WebClient wc = new System.Net.WebClient())
-                data = wc.DownloadData(UpdBase + "releases/" + Uri.EscapeDataString(file) + "?t=" + DateTime.UtcNow.Ticks);
+                data = wc.DownloadData(UpdBase + "releases/A/" + Uri.EscapeDataString(file) + "?t=" + DateTime.UtcNow.Ticks);
             Cursor = Cursors.Default;
             if (data.Length < 100000 || data[0] != 0x4D || data[1] != 0x5A) throw new Exception("下載的檔案不完整");
             System.IO.File.WriteAllBytes(tmp, data);
@@ -8257,7 +8257,7 @@ class MainForm : Form
         catch (Exception ex)
         {
             Cursor = Cursors.Default;
-            MessageBox.Show(this, "更新失敗,目前版本仍可繼續使用。\n" + ex.Message + "\n\n可到 https://github.com/amd10614-hub/book-quick-tool/tree/main/releases 手動下載。",
+            MessageBox.Show(this, "更新失敗,目前版本仍可繼續使用。\n" + ex.Message + "\n\n可到 https://github.com/amd10614-hub/book-quick-tool/tree/main/releases/A 手動下載。",
                 "Quick book 更新", MessageBoxButtons.OK, MessageBoxIcon.Warning);
         }
     }

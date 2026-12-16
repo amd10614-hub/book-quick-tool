@@ -275,3 +275,8 @@
 ## 2.52
 - 在「篩選填寫」頁拖入 TUMs / Book / 使用率都不再跳頁。
 - 先拖 TUMs、後拖 Book 時,Book 讀入後會自動重新套用 TUMs 資訊並篩選填寫。
+
+## 版本線切換
+- **B 版 (2.48 以前)**:凍結在 2.48,更新來源是 `version.txt` + `releases/Quick book.exe`,不會再更新。
+- **A 版 (現在起)**:從 A 1.00 重新計算。更新來源是 `versionA.txt` + `releases/A/Quick book.exe`。B 版不會收到 A 版更新。
+- A 1.00 內容 = 原 2.52 (橫式篩選填寫頁、合併點位/表單頁、取消單線圖頁、離線讀 Book)。
