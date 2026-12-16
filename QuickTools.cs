@@ -11,8 +11,8 @@ using System.Windows.Forms;
 [assembly: AssemblyTitle("Quick book")]
 [assembly: AssemblyProduct("Quick book")]
 [assembly: AssemblyDescription("Excel 輔助工具:VMB 點位的篩選、填寫與整理")]
-[assembly: AssemblyVersion("1.9.0.0")]
-[assembly: AssemblyFileVersion("1.9.0.0")]
+[assembly: AssemblyVersion("1.10.0.0")]
+[assembly: AssemblyFileVersion("1.10.0.0")]
 [assembly: AssemblyCompany("Quick book")]
 [assembly: AssemblyCopyright("Quick book")]
 [assembly: AssemblyTrademark("")]
@@ -412,7 +412,7 @@ static class BookDoc
 }
 
 // ===== 讀 Book 的儲存格樣式 (填色、字色、粗體、欄寬、列高),輸出圖片時還原成和 Excel 一樣的顏色 =====
-class CellFmt { public Color? Fill; public Color Fore = Color.Black; public bool Bold, Italic, IsDate; public int Align; }
+class CellFmt { public Color? Fill; public Color Fore = Color.Black; public bool Bold, Italic, IsDate; public int Align; public bool Wrap; public string Name = "Microsoft JhengHei UI"; public float Size = 10f; }
 class BookStyle
 {
     public Dictionary<long, CellFmt> Cells = new Dictionary<long, CellFmt>();
@@ -451,7 +451,7 @@ class BookStyle
         if (key == null) return l;
         System.Xml.XmlDocument d = SgForm.Xml(z[key]);
         System.Xml.XmlNode scheme = null;
-        foreach (System.Xml.XmlNode n in d.GetElementsByTagName("clrScheme")) scheme = n;
+        foreach (System.Xml.XmlNode n in d.GetElementsByTagName("*")) if (n.LocalName == "clrScheme") scheme = n;
         if (scheme == null) return l;
         foreach (System.Xml.XmlNode n in scheme.ChildNodes)
         {
@@ -491,7 +491,7 @@ class BookStyle
         System.Xml.XmlDocument st = SgForm.Xml(z["xl/styles.xml"]);
         Dictionary<int, string> custom = new Dictionary<int, string>();
         foreach (System.Xml.XmlNode n in st.GetElementsByTagName("numFmt")) { System.Xml.XmlElement e = (System.Xml.XmlElement)n; int id; if (int.TryParse(e.GetAttribute("numFmtId"), out id)) custom[id] = e.GetAttribute("formatCode"); }
-        List<bool[]> fonts = new List<bool[]>(); List<Color> fontCol = new List<Color>();
+        List<bool[]> fonts = new List<bool[]>(); List<Color> fontCol = new List<Color>(); List<string> fontName = new List<string>(); List<float> fontSz = new List<float>();
         System.Xml.XmlNode fontsN = null, fillsN = null, xfN = null;
         foreach (System.Xml.XmlNode n in st.GetElementsByTagName("fonts")) fontsN = n;
         foreach (System.Xml.XmlNode n in st.GetElementsByTagName("fills")) fillsN = n;
@@ -499,15 +499,17 @@ class BookStyle
         if (fontsN != null)
             foreach (System.Xml.XmlNode f in fontsN.ChildNodes)
             {
-                bool b = false, it = false; Color? col = null;
+                bool b = false, it = false; Color? col = null; string fname = "Microsoft JhengHei UI"; float fsz = 10f;
                 foreach (System.Xml.XmlNode c in f.ChildNodes)
                 {
                     System.Xml.XmlElement e = c as System.Xml.XmlElement; if (e == null) continue;
                     if (e.LocalName == "b") b = e.GetAttribute("val") != "0";
                     else if (e.LocalName == "i") it = e.GetAttribute("val") != "0";
                     else if (e.LocalName == "color") col = ColorOf(e, theme);
+                    else if (e.LocalName == "name" && e.GetAttribute("val").Length > 0) fname = e.GetAttribute("val");
+                    else if (e.LocalName == "sz") { float z0; if (float.TryParse(e.GetAttribute("val"), NumberStyles.Float, CultureInfo.InvariantCulture, out z0) && z0 > 0) fsz = z0; }
                 }
-                fonts.Add(new bool[] { b, it }); fontCol.Add(col ?? Color.Black);
+                fonts.Add(new bool[] { b, it }); fontCol.Add(col ?? Color.Black); fontName.Add(fname); fontSz.Add(fsz);
             }
         List<Color?> fills = new List<Color?>();
         if (fillsN != null)
@@ -528,12 +530,12 @@ class BookStyle
                 System.Xml.XmlElement e = n as System.Xml.XmlElement; if (e == null) continue;
                 CellFmt cf = new CellFmt(); int fi, fl, nf;
                 int.TryParse(e.GetAttribute("fontId"), out fi); int.TryParse(e.GetAttribute("fillId"), out fl); int.TryParse(e.GetAttribute("numFmtId"), out nf);
-                if (fi >= 0 && fi < fonts.Count) { cf.Bold = fonts[fi][0]; cf.Italic = fonts[fi][1]; cf.Fore = fontCol[fi]; }
+                if (fi >= 0 && fi < fonts.Count) { cf.Bold = fonts[fi][0]; cf.Italic = fonts[fi][1]; cf.Fore = fontCol[fi]; cf.Name = fontName[fi]; cf.Size = fontSz[fi]; }
                 if (fl >= 0 && fl < fills.Count) cf.Fill = fills[fl];
                 bool isDate = (nf >= 14 && nf <= 22) || (nf >= 27 && nf <= 36) || (nf >= 45 && nf <= 47) || (nf >= 50 && nf <= 58);
                 string code; if (custom.TryGetValue(nf, out code)) isDate = Regex.IsMatch(Regex.Replace(code, "\"[^\"]*\"|\\[[^\\]]*\\]", ""), "[ymd]", RegexOptions.IgnoreCase);
                 cf.IsDate = isDate;
-                foreach (System.Xml.XmlNode a in e.ChildNodes) { System.Xml.XmlElement ae = a as System.Xml.XmlElement; if (ae != null && ae.LocalName == "alignment") { string h = ae.GetAttribute("horizontal"); cf.Align = h == "center" ? 1 : h == "right" ? 2 : 0; } }
+                foreach (System.Xml.XmlNode a in e.ChildNodes) { System.Xml.XmlElement ae = a as System.Xml.XmlElement; if (ae != null && ae.LocalName == "alignment") { string h = ae.GetAttribute("horizontal"); cf.Align = h == "center" ? 1 : h == "right" ? 2 : 0; cf.Wrap = ae.GetAttribute("wrapText") == "1" || ae.GetAttribute("wrapText") == "true"; } }
                 xfs.Add(cf);
             }
         // 工作表:欄寬、列高、儲存格樣式
@@ -2574,7 +2576,7 @@ class SgForm
             int lo = (int)BitConverter.ToUInt32(b, pos + 42);
             string name = Encoding.UTF8.GetString(b, pos + 46, nl);
             pos += 46 + nl + el + cl;
-            if (!(name.StartsWith("xl/worksheets/") || name == "xl/workbook.xml" || name == "xl/_rels/workbook.xml.rels" || name == "xl/sharedStrings.xml" || name == "xl/styles.xml")) continue;
+            if (!(name.StartsWith("xl/worksheets/") || name == "xl/workbook.xml" || name == "xl/_rels/workbook.xml.rels" || name == "xl/sharedStrings.xml" || name == "xl/styles.xml" || name.StartsWith("xl/theme/"))) continue;
             int ds = lo + 30 + BitConverter.ToUInt16(b, lo + 26) + BitConverter.ToUInt16(b, lo + 28);
             byte[] data;
             if (method == 0) { data = new byte[csz]; Array.Copy(b, ds, data, 0, csz); }
@@ -4364,7 +4366,7 @@ class MainForm : Form
     Label lblPipe;
     const string NoChange = "(不變更)";
     const string DefaultSupply = "預排";   // 自動填寫分頁 Supply Status 的預設值
-    const string AppVersion = "A 1.09";     // 版本顯示 (視窗右上角),改版時修改這裡
+    const string AppVersion = "A 1.10";     // 版本顯示 (視窗右上角),改版時修改這裡
     TextBox tbToolQ, tbSupDate, tbSupTools;
     PdfDrawing pdf;                 // 匯入的單線圖
     List<string> pdfGases;          // 單線圖上的氣體 (GAS Name 只能選這些;null = 不限制)
@@ -4472,8 +4474,12 @@ class MainForm : Form
         lblVer.BringToFront();
         lblVer.Cursor = Cursors.Hand;
         lblVer.Click += delegate { StartUpdateCheck(true); };       // 點版本號 = 立即檢查更新
+        Shown += delegate { StartUpdateCheck(false); };             // 開啟後背景檢查一次 (失敗不打擾)
         updTip = new ToolTip();
-        updTip.SetToolTip(lblVer, "點一下查看最新版下載位置");
+        updTip.SetToolTip(lblVer, "點一下立即檢查更新");
+        updTimer = new Timer { Interval = 30000 };                  // 30 秒後再檢查一次 (開機時網路可能還沒好),之後每 20 分鐘一次
+        updTimer.Tick += delegate { updTimer.Interval = 20 * 60 * 1000; StartUpdateCheck(false); };
+        updTimer.Start();
 
         status = new StatusBanner { Location = new Point(8, 796), Size = new Size(1044, 66), ForeColor = Color.DimGray, Anchor = AnchorStyles.Bottom | AnchorStyles.Left | AnchorStyles.Right };
         status.Text = "請把 Book xlsx 拖進視窗開始 (直接讀檔,不需要開 Excel)。";
@@ -7706,6 +7712,12 @@ class MainForm : Form
     }
 
     // 把標題列與指定的列畫成表格圖 (儲存格填色、字色、粗體、欄寬、列高都照 Book 的樣式)
+    static Font MakeFont(string name, float size, FontStyle fs)
+    {
+        try { return new Font(name, size, fs, GraphicsUnit.Point); }
+        catch (Exception) { return new Font("Microsoft JhengHei UI", size, fs, GraphicsUnit.Point); }
+    }
+
     static Bitmap RenderBookRows(SheetData sd, int c1, int c2, List<int> rows, BookStyle bs)
     {
         if (bs == null) bs = new BookStyle();
@@ -7743,14 +7755,14 @@ class MainForm : Form
                         string t;
                         if (v is double && cf.IsDate && (double)v > 20000 && (double)v < 80000) t = new DateTime(1899, 12, 30).AddDays((double)v).ToString("yyyy/MM/dd");
                         else t = SheetData.Txt(v);
-                        t = t.Replace("\r", " ").Replace("\n", " ");
+                        if (!cf.Wrap) t = t.Replace("\r", " ").Replace("\n", " ");
                         if (t.Length > 0)
                         {
                             FontStyle fs = (cf.Bold ? FontStyle.Bold : FontStyle.Regular) | (cf.Italic ? FontStyle.Italic : FontStyle.Regular);
-                            using (Font f = new Font(f0, fs))
+                            using (Font f = MakeFont(cf.Name, cf.Size, fs))
                                 TextRenderer.DrawText(g, t, f, new Rectangle(x + 2, y, w[j] - 4, h[i]), cf.Fore,
                                     (cf.Align == 1 ? TextFormatFlags.HorizontalCenter : cf.Align == 2 ? TextFormatFlags.Right : (v is double ? TextFormatFlags.Right : TextFormatFlags.Left))
-                                    | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis | TextFormatFlags.SingleLine);
+                                    | TextFormatFlags.VerticalCenter | (cf.Wrap ? TextFormatFlags.WordBreak : (TextFormatFlags.EndEllipsis | TextFormatFlags.SingleLine)));
                         }
                         x += w[j];
                     }
@@ -8159,22 +8171,144 @@ class MainForm : Form
         if (fb[2].Text != before) SetStatus(true, "已寫入 " + target + " (第 " + row + " 列),共 " + items.Count + " 個欄位。Tool Chamber 已換成下一個 TPOC:" + fb[2].Text + "。");
     }
 
-    // ---- 更新:不連網路、不自己下載或取代程式 (避免被防毒判成下載器);點版本號只顯示下載位置 ----
-    const string ReleasePage = "https://github.com/amd10614-hub/book-quick-tool/tree/main/releases/A";
+    // ---- 自動更新 (開啟時背景檢查 GitHub 上的 version.txt;有新版先詢問,同意才下載並重開) ----
+    const string UpdBase = "https://raw.githubusercontent.com/amd10614-hub/book-quick-tool/main/";
+    bool updBusy;
     ToolTip updTip;
     Timer updTimer;
+    string updDeclined = "";
 
     void StartUpdateCheck(bool manual)
     {
-        if (!manual) return;
-        try { Clipboard.SetText(ReleasePage); } catch (Exception) { }
-        MessageBox.Show(this, "目前版本:" + AppVersion + "\n\n最新版請到以下網址下載 Quick book.exe,直接取代舊檔即可 (網址已複製到剪貼簿):\n" + ReleasePage,
-            "檢查更新", MessageBoxButtons.OK, MessageBoxIcon.Information);
+        if (updBusy) return;
+        updBusy = true;
+        System.Threading.ThreadPool.QueueUserWorkItem(delegate
+        {
+            string ver = null, file = null, err = null;
+            try
+            {
+                System.Net.ServicePointManager.SecurityProtocol = (System.Net.SecurityProtocolType)3072 | System.Net.SecurityProtocolType.Tls;
+                using (System.Net.WebClient wc = new System.Net.WebClient())
+                {
+                    wc.Encoding = Encoding.UTF8;
+                    wc.CachePolicy = new System.Net.Cache.RequestCachePolicy(System.Net.Cache.RequestCacheLevel.BypassCache);
+                    wc.Headers[System.Net.HttpRequestHeader.CacheControl] = "no-cache";
+                    string t = wc.DownloadString(UpdBase + "versionA.txt?t=" + DateTime.UtcNow.Ticks);
+                    string[] ln = t.Replace("\r", "").Split(new char[] { '\n' });
+                    ver = ln[0].Trim();
+                    file = ln.Length > 1 ? ln[1].Trim() : "";
+                }
+            }
+            catch (Exception ex) { err = ex.Message; }
+            try { BeginInvoke(new MethodInvoker(delegate { OnUpdateInfo(manual, ver, file, err); })); }
+            catch (Exception) { updBusy = false; }
+        });
+    }
+
+    void OnUpdateInfo(bool manual, string ver, string file, string err)
+    {
+        updBusy = false;
+        string when = DateTime.Now.ToString("HH:mm:ss");
+        if (err != null || string.IsNullOrEmpty(ver) || string.IsNullOrEmpty(file))
+        {
+            updTip.SetToolTip(lblVer, "上次檢查 " + when + " 失敗:" + (err ?? "版本檔內容不正確") + "\n點一下重新檢查");
+            if (manual) MessageBox.Show(this, "無法檢查更新(請確認電腦可連到網路)。\n" + (err ?? "版本檔內容不正確"), "檢查更新", MessageBoxButtons.OK, MessageBoxIcon.Information);
+            return;
+        }
+        Version cur, nw;
+        try { cur = new Version(AppVersion.Replace("A ", "").Trim()); nw = new Version(ver); }
+        catch (Exception) { return; }
+        if (nw <= cur)
+        {
+            lblVer.Text = AppVersion; lblVer.ForeColor = Ui.Muted;
+            updTip.SetToolTip(lblVer, "上次檢查 " + when + ":已是最新版\n點一下重新檢查");
+            if (manual) MessageBox.Show(this, "目前已是最新版 (" + AppVersion + ")。", "檢查更新", MessageBoxButtons.OK, MessageBoxIcon.Information);
+            return;
+        }
+        lblVer.Text = "\u2191 " + ver; lblVer.ForeColor = Ui.Err;                 // 版本號位置顯示有新版
+        updTip.SetToolTip(lblVer, "有新版 " + ver + ",點一下更新");
+        if (!manual && updDeclined == ver) return;                                  // 選過「否」的版本,不再自動跳視窗
+        if (MessageBox.Show(this, "有新版 " + ver + " (目前 " + AppVersion.Replace("A ", "") + ")。\n\n要現在更新嗎?\n會下載新版 exe 放在同一個資料夾,舊版會自動刪除,程式會自動重開。",
+            "Quick book 更新", MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes) { updDeclined = ver; return; }
+        DoUpdate(ver, file);
+    }
+
+    void DoUpdate(string ver, string file)
+    {
+        try
+        {
+            string self = Application.ExecutablePath;
+            string dir = System.IO.Path.GetDirectoryName(self);
+            string name = System.IO.Path.GetFileName(file);                       // 只取檔名,避免路徑
+            if (!name.EndsWith(".exe", StringComparison.OrdinalIgnoreCase)) throw new Exception("版本檔格式不正確");
+            string final = System.IO.Path.Combine(dir, "Quick book.exe");          // 檔名不帶版本
+            bool swap = string.Equals(final, self, StringComparison.OrdinalIgnoreCase);
+            string target = swap ? System.IO.Path.Combine(dir, "Quick book.new.exe") : final;
+            string tmp = target + ".download";
+            Cursor = Cursors.WaitCursor;
+            byte[] data;
+            System.Net.ServicePointManager.SecurityProtocol = (System.Net.SecurityProtocolType)3072 | System.Net.SecurityProtocolType.Tls;
+            using (System.Net.WebClient wc = new System.Net.WebClient())
+                data = wc.DownloadData(UpdBase + "releases/A/" + Uri.EscapeDataString(file) + "?t=" + DateTime.UtcNow.Ticks);
+            Cursor = Cursors.Default;
+            if (data.Length < 100000 || data[0] != 0x4D || data[1] != 0x5A) throw new Exception("下載的檔案不完整");
+            System.IO.File.WriteAllBytes(tmp, data);
+            string fv = System.Diagnostics.FileVersionInfo.GetVersionInfo(tmp).FileVersion ?? "";
+            bool verOk = fv.StartsWith(ver + ".", StringComparison.Ordinal) || fv == ver;
+            if (!verOk)      // 數字比對 (2.02 的檔案版本會被寫成 2.2.0.0)
+            {
+                try { Version vf = new Version(fv), vw = new Version(ver); verOk = vf.Major == vw.Major && vf.Minor == vw.Minor; } catch (Exception) { }
+            }
+            if (!verOk)
+            {
+                System.IO.File.Delete(tmp);
+                throw new Exception("下載的版本 (" + fv + ") 與預期的 " + ver + " 不符");
+            }
+            if (System.IO.File.Exists(target)) System.IO.File.Delete(target);
+            System.IO.File.Move(tmp, target);
+            System.Diagnostics.ProcessStartInfo psi = new System.Diagnostics.ProcessStartInfo(target, (swap ? "--swap \"" : "--replace \"") + self + "\"");
+            psi.WorkingDirectory = dir;
+            System.Diagnostics.Process.Start(psi);
+            Application.Exit();
+        }
+        catch (Exception ex)
+        {
+            Cursor = Cursors.Default;
+            MessageBox.Show(this, "更新失敗,目前版本仍可繼續使用。\n" + ex.Message + "\n\n可到 https://github.com/amd10614-hub/book-quick-tool/tree/main/releases/A 手動下載。",
+                "Quick book 更新", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+        }
     }
 
     [STAThread]
     static void Main(string[] args)
     {
+        // 同檔名更新:新版 (Quick book.new.exe) 等舊版結束後蓋過去,再用原檔名重新啟動,並刪掉自己
+        if (args != null && args.Length >= 2 && args[0] == "--swap")
+        {
+            string old0 = args[1]; bool ok = false;
+            for (int i = 0; i < 40 && !ok; i++)
+            {
+                try { System.IO.File.Copy(Application.ExecutablePath, old0, true); ok = true; }
+                catch (Exception) { System.Threading.Thread.Sleep(400); }
+            }
+            if (ok)
+            {
+                System.Diagnostics.ProcessStartInfo p2 = new System.Diagnostics.ProcessStartInfo(old0, "--replace \"" + Application.ExecutablePath + "\"");
+                p2.WorkingDirectory = System.IO.Path.GetDirectoryName(old0);
+                System.Diagnostics.Process.Start(p2);
+                return;
+            }
+        }
+        // 更新後由新版啟動:等舊版結束後把它刪掉
+        if (args != null && args.Length >= 2 && args[0] == "--replace")
+        {
+            string old = args[1];
+            for (int i = 0; i < 25; i++)
+            {
+                try { if (System.IO.File.Exists(old)) System.IO.File.Delete(old); break; }
+                catch (Exception) { System.Threading.Thread.Sleep(400); }
+            }
+        }
         try
         {
             using (Graphics g0 = Graphics.FromHwnd(IntPtr.Zero)) Ui.S = Math.Max(1f, g0.DpiX / 96f);
