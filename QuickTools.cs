@@ -11,8 +11,8 @@ using System.Windows.Forms;
 [assembly: AssemblyTitle("Quick book")]
 [assembly: AssemblyProduct("Quick book")]
 [assembly: AssemblyDescription("Excel 輔助工具:VMB 點位的篩選、填寫與整理")]
-[assembly: AssemblyVersion("1.8.0.0")]
-[assembly: AssemblyFileVersion("1.8.0.0")]
+[assembly: AssemblyVersion("1.9.0.0")]
+[assembly: AssemblyFileVersion("1.9.0.0")]
 [assembly: AssemblyCompany("Quick book")]
 [assembly: AssemblyCopyright("Quick book")]
 [assembly: AssemblyTrademark("")]
@@ -4364,7 +4364,7 @@ class MainForm : Form
     Label lblPipe;
     const string NoChange = "(不變更)";
     const string DefaultSupply = "預排";   // 自動填寫分頁 Supply Status 的預設值
-    const string AppVersion = "A 1.08";     // 版本顯示 (視窗右上角),改版時修改這裡
+    const string AppVersion = "A 1.09";     // 版本顯示 (視窗右上角),改版時修改這裡
     TextBox tbToolQ, tbSupDate, tbSupTools;
     PdfDrawing pdf;                 // 匯入的單線圖
     List<string> pdfGases;          // 單線圖上的氣體 (GAS Name 只能選這些;null = 不限制)
@@ -4602,7 +4602,7 @@ class MainForm : Form
     bool suppressBook;
     Label lblHint;
     Button btnOpenBook;
-    void UpdateOpenBtn() { if (btnOpenBook != null) btnOpenBook.Visible = fillDone; }
+    void UpdateOpenBtn() { if (btnOpenBook != null) btnOpenBook.Visible = OfflineBook.Path.Length > 0 || fillDone; }
 
     // 一格 = 上面標題、下面欄位;隨視窗寬度縮放
     static Control Cell(string text, Control box, int boxH)
@@ -6512,7 +6512,7 @@ class MainForm : Form
         try { b = BookFile.Load(path); }
         catch (Exception ex) { SetStatus(false, "讀取 Book 失敗:" + ex.Message); return; }
         bookFile = b;
-        OfflineBook.Path = b.Path; OfflineBook.Sheet = b.Sheet; OfflineBook.Reset();
+        OfflineBook.Path = b.Path; OfflineBook.Sheet = b.Sheet; OfflineBook.Reset(); UpdateOpenBtn();
         SetBookCards(b.FileName);
         if (tabs.SelectedIndex == 2)       // 在「更新資訊」頁拖入的 Book:留在這一頁,和已供氣機台比對
         {
