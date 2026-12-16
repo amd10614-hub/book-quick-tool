@@ -11,8 +11,8 @@ using System.Windows.Forms;
 [assembly: AssemblyTitle("Quick book")]
 [assembly: AssemblyProduct("Quick book")]
 [assembly: AssemblyDescription("Excel 輔助工具:VMB 點位的篩選、填寫與整理")]
-[assembly: AssemblyVersion("2.51.0.0")]
-[assembly: AssemblyFileVersion("2.51.0.0")]
+[assembly: AssemblyVersion("2.52.0.0")]
+[assembly: AssemblyFileVersion("2.52.0.0")]
 [assembly: AssemblyCompany("Quick book")]
 [assembly: AssemblyCopyright("Quick book")]
 [assembly: AssemblyTrademark("")]
@@ -4120,7 +4120,7 @@ class MainForm : Form
     Label lblPipe;
     const string NoChange = "(不變更)";
     const string DefaultSupply = "預排";   // 自動填寫分頁 Supply Status 的預設值
-    const string AppVersion = "B 2.51";     // 版本顯示 (視窗右上角),改版時修改這裡
+    const string AppVersion = "B 2.52";     // 版本顯示 (視窗右上角),改版時修改這裡
     TextBox tbToolQ, tbSupDate, tbSupTools;
     PdfDrawing pdf;                 // 匯入的單線圖
     List<string> pdfGases;          // 單線圖上的氣體 (GAS Name 只能選這些;null = 不限制)
@@ -5328,6 +5328,7 @@ class MainForm : Form
         base.WndProc(ref m);
     }
 
+    string pdfPath;
     void ImportPdf(string path)
     {
         if (path == null)
@@ -5352,7 +5353,7 @@ class MainForm : Form
             }
         }
         catch (Exception ex) { SetStatus(false, "讀取單線圖失敗:" + ex.Message); return; }
-        pdf = d; try { UpdateMailPreview(); } catch (Exception) { } lastFlowKey = ""; chamIdx.Clear(); fillDone = false; autoGas = true;
+        pdf = d; pdfPath = path.EndsWith(".pdf", StringComparison.OrdinalIgnoreCase) ? null : path; try { UpdateMailPreview(); } catch (Exception) { } lastFlowKey = ""; chamIdx.Clear(); fillDone = false; autoGas = true;
         lvPdf.Items.Clear();
         foreach (PdfGroup g in d.Groups)
             lvPdf.Items.Add(new ListViewItem(new string[] { g.Gas, g.PipeSize, g.Code, g.PF + (g.PFAlt.Length > 0 ? " (另有 " + g.PFAlt + ")" : ""), g.ChamberId }));
@@ -5585,9 +5586,8 @@ class MainForm : Form
     {
         fillDone = true;
         autoGas = false;
-        tabs.SelectedIndex = 1;
         RefreshSteps();
-        SetStatus(true, note + "單線圖上的氣體都已處理完,步驟 3 完成,已跳到「機台點位資訊」。");
+        SetStatus(true, note + "單線圖上的氣體都已處理完,篩選填寫完成。可切到「點位 / 表單」繼續。");
     }
 
     // A3 / A3-2 區:這組有好幾個腔體 (PM1,2,3 或 CH-A,B,C-L1) 就是有開Tee → 自動勾「開Tee」、數量=腔體數、每格各填一個腔體
@@ -6195,7 +6195,7 @@ class MainForm : Form
         usageFile = u;
         usageCard.FileName = u.FileName; usageCard.Invalidate();
         if (topUsage != null) { topUsage.FileName = u.FileName; topUsage.Invalidate(); }
-        tabs.SelectedIndex = 1;
+        if (tabs.SelectedIndex != 0) tabs.SelectedIndex = 1;
         SyncUsageFields();
         lblUsage.Text = "已讀取 (" + u.Family + "),變更說明分頁:" + u.LogSheet;
         SetStatus(true, "已讀取使用率檔 " + u.Family + "。請確認機台碼、排點日期,按「寫入使用率」。");
@@ -6338,7 +6338,7 @@ class MainForm : Form
         form = f;
         formCard.FileName = f.FileName; formCard.Invalidate();
         if (topTums != null) { topTums.FileName = f.FileName; topTums.Invalidate(); }
-        tabs.SelectedIndex = 1;
+        if (tabs.SelectedIndex != 0) tabs.SelectedIndex = 1;
         RunFormCompare();
     }
 
@@ -6369,6 +6369,7 @@ class MainForm : Form
         bool onMain = tabs.SelectedIndex == 0;       // 在主頁拖入:留在主頁
         if (!onMain) tabs.SelectedIndex = 1;
         if (OfflineBook.Active) { try { ReloadLists(); } catch (Exception) { } }
+        if (onMain && pdf != null && pdfPath != null) { ImportPdf(pdfPath); return; }       // 先拖了 TUMs:Book 讀入後重新套用 TUMs 資訊並自動篩選
         if (onMain) { SetStatus(true, "已讀取 Book「" + b.Sheet + "」" + b.Rows.Count + " 個點位。可以篩選了。"); return; }
         if (form != null) RunFormCompare();
         else SetStatus(true, "已讀取 Book「" + b.Sheet + "」" + b.Rows.Count + " 個點位。請再拖入表單。");
