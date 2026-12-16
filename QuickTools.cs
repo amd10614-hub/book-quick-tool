@@ -11,8 +11,8 @@ using System.Windows.Forms;
 [assembly: AssemblyTitle("SG填表器")]
 [assembly: AssemblyProduct("SG填表器")]
 [assembly: AssemblyDescription("Excel 輔助工具:VMB 點位的篩選、填寫與整理")]
-[assembly: AssemblyVersion("1.19.0.0")]
-[assembly: AssemblyFileVersion("1.19.0.0")]
+[assembly: AssemblyVersion("1.20.0.0")]
+[assembly: AssemblyFileVersion("1.20.0.0")]
 [assembly: AssemblyCompany("SG填表器")]
 [assembly: AssemblyCopyright("SG填表器")]
 [assembly: AssemblyTrademark("")]
@@ -494,6 +494,24 @@ class BookStyle
     public HashSet<int> HiddenCols = new HashSet<int>();
     public Dictionary<int, int> RowH = new Dictionary<int, int>();
     public int DefColW = 64, DefRowH = 20;
+    public static List<CellFmt> LastXfs = new List<CellFmt>();
+
+    // 某一欄每個儲存格的字色是不是紅色 (只看儲存格本身的字色,不含條件式格式);回傳 列 -> 是否紅字。只掃一次工作表,幾千列也很快。
+    public static Dictionary<int, bool> RedRows(string path, string sheet, int col)
+    {
+        Dictionary<int, bool> res = new Dictionary<int, bool>();
+        Read(path, sheet, new List<int>());
+        List<CellFmt> xfs = LastXfs;
+        Dictionary<string, byte[]> z = SgForm.ReadZip(path);
+        string xml = Encoding.UTF8.GetString(z[SgForm.SheetPathOf(z, sheet)]);
+        string cn = ""; int n = col; while (n > 0) { int m = (n - 1) % 26; cn = (char)('A' + m) + cn; n = (n - 1) / 26; }
+        foreach (Match m in Regex.Matches(xml, "<c r=\"" + cn + "(\\d+)\"[^>]*?\\ss=\"(\\d+)\""))
+        {
+            int row = int.Parse(m.Groups[1].Value), si = int.Parse(m.Groups[2].Value);
+            if (si < xfs.Count) { Color f = xfs[si].Fore; res[row] = f.R >= 0xB0 && f.G <= 0x70 && f.B <= 0x70; }
+        }
+        return res;
+    }
     public HashSet<int> HiddenRows = new HashSet<int>();
 
     static readonly string[] Indexed = ("000000,FFFFFF,FF0000,00FF00,0000FF,FFFF00,FF00FF,00FFFF,000000,FFFFFF,FF0000,00FF00,0000FF,FFFF00,FF00FF,00FFFF,"
@@ -614,6 +632,7 @@ class BookStyle
                 foreach (System.Xml.XmlNode a in e.ChildNodes) { System.Xml.XmlElement ae = a as System.Xml.XmlElement; if (ae != null && ae.LocalName == "alignment") { string h = ae.GetAttribute("horizontal"); cf.Align = h == "center" ? 1 : h == "right" ? 2 : 0; cf.Wrap = ae.GetAttribute("wrapText") == "1" || ae.GetAttribute("wrapText") == "true"; } }
                 xfs.Add(cf);
             }
+        LastXfs = xfs;
         // 工作表:欄寬、列高、儲存格樣式
         string xml = Encoding.UTF8.GetString(z[SgForm.SheetPathOf(z, sheet)]);
         int mdw = (defFontName.IndexOf("Calibri", StringComparison.OrdinalIgnoreCase) >= 0 || defFontName.IndexOf("Arial", StringComparison.OrdinalIgnoreCase) >= 0) ? 7 : 8;   // 預設字型的數字寬度 (像素):欄寬單位換成像素用
@@ -4448,7 +4467,7 @@ class MainForm : Form
     Label lblPipe;
     const string NoChange = "(不變更)";
     const string DefaultSupply = "預排";   // 自動填寫分頁 Supply Status 的預設值
-    const string AppVersion = "A 1.19";     // 版本顯示 (視窗右上角),改版時修改這裡
+    const string AppVersion = "A 1.20";     // 版本顯示 (視窗右上角),改版時修改這裡
     TextBox tbToolQ, tbSupDate, tbSupTools;
     PdfDrawing pdf;                 // 匯入的單線圖
     List<string> pdfGases;          // 單線圖上的氣體 (GAS Name 只能選這些;null = 不限制)
@@ -4995,6 +5014,23 @@ class MainForm : Form
 
     // 清單:同一個閥箱只顯示一行 (差值、剩幾個點、已用幾個)
     bool toolMode;
+    Dictionary<int, bool> codeRed; string codeRedKey = "";
+    // Book 裡 VMB Code 欄每列是不是紅字 (依 Book 檔的字色;讀不到就都當黑字)
+    bool IsRedCode(SheetData sd, int row)
+    {
+        try
+        {
+            string key = OfflineBook.Path + "|" + OfflineBook.Sheet + "|" + (System.IO.File.Exists(OfflineBook.Path) ? System.IO.File.GetLastWriteTimeUtc(OfflineBook.Path).Ticks : 0);
+            if (codeRed == null || codeRedKey != key)
+            {
+                int cc = sd.Need("VMB Code");
+                codeRed = BookStyle.RedRows(OfflineBook.Path, OfflineBook.Sheet, cc);
+                codeRedKey = key;
+            }
+            bool r; return codeRed.TryGetValue(row, out r) && r;
+        }
+        catch (Exception) { codeRed = new Dictionary<int, bool>(); return false; }
+    }
     static readonly string[] BookCols = { "[VMB][Submain]Code", "差值", "剩餘點位", "已用", "GAS Name", "VMB Area", "VMB SCADA Status" };
     static readonly string[] ToolCols = { "[VMB][Submain]Code-Stick", "Tool Chamber", "機台柱位", "Supply Status", "GAS Name", "VMB Area", "VMB SCADA Status" };
     class ToolRow { public int Row; public string Code = "", Stick = ""; }
@@ -5030,7 +5066,7 @@ class MainForm : Form
             if (!string.Equals(sd.Cell(r, cTool).Trim(), tool, StringComparison.OrdinalIgnoreCase)) continue;
             ToolRow tr = new ToolRow { Row = r, Code = sd.Cell(r, cCode), Stick = sd.Cell(r, cStick) };
             ListViewItem it = new ListViewItem(tr.Stick.Length > 0 ? tr.Code + "-" + tr.Stick : tr.Code) { Tag = tr, UseItemStyleForSubItems = false };
-            it.ForeColor = Color.FromArgb(0xC0, 0x00, 0x00);
+            it.ForeColor = IsRedCode(sd, r) ? Color.FromArgb(0xC0, 0x00, 0x00) : Color.Black;
             it.SubItems.Add(cCh > 0 ? sd.Cell(r, cCh) : ""); it.SubItems.Add(cPos > 0 ? sd.Cell(r, cPos) : "");
             it.SubItems.Add(sd.Cell(r, cSup)); it.SubItems.Add(cGas > 0 ? sd.Cell(r, cGas) : "");
             it.SubItems.Add(cArea > 0 ? sd.Cell(r, cArea) : ""); it.SubItems.Add(cScada > 0 ? sd.Cell(r, cScada) : "");
@@ -5047,6 +5083,8 @@ class MainForm : Form
     {
         if (lvBook == null) return;
         if (toolMode) SetBookMode(false);
+        SheetData sdL = null;
+        try { sdL = SheetData.Load(null); } catch (Exception) { }
         suppressBook = true;
         lvBook.BeginUpdate();
         lvBook.Items.Clear();
@@ -5056,7 +5094,7 @@ class MainForm : Form
             if (g.Sticks.Count == 0) continue;
             Cand c0 = g.Sticks[0];
             ListViewItem it = new ListViewItem(g.Code) { Tag = g, UseItemStyleForSubItems = false };
-            it.ForeColor = Color.FromArgb(0xC0, 0x00, 0x00);                          // [VMB][Submain]Code 紅字 (和 Book 一樣)
+            it.ForeColor = IsRedCode(sdL, c0.Row) ? Color.FromArgb(0xC0, 0x00, 0x00) : Color.Black;      // 和 Book 一樣:黑字就黑字,紅字才紅
             it.SubItems.Add(g.Dist >= 0 ? "差" + g.Dist : "");
             it.SubItems.Add(g.RemainText());
             it.SubItems.Add(g.UsedText());
