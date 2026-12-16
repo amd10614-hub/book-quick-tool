@@ -11,8 +11,8 @@ using System.Windows.Forms;
 [assembly: AssemblyTitle("Quick book")]
 [assembly: AssemblyProduct("Quick book")]
 [assembly: AssemblyDescription("Excel 輔助工具:VMB 點位的篩選、填寫與整理")]
-[assembly: AssemblyVersion("1.15.0.0")]
-[assembly: AssemblyFileVersion("1.15.0.0")]
+[assembly: AssemblyVersion("1.16.0.0")]
+[assembly: AssemblyFileVersion("1.16.0.0")]
 [assembly: AssemblyCompany("Quick book")]
 [assembly: AssemblyCopyright("Quick book")]
 [assembly: AssemblyTrademark("")]
@@ -4440,7 +4440,7 @@ class MainForm : Form
     Label lblPipe;
     const string NoChange = "(不變更)";
     const string DefaultSupply = "預排";   // 自動填寫分頁 Supply Status 的預設值
-    const string AppVersion = "A 1.15";     // 版本顯示 (視窗右上角),改版時修改這裡
+    const string AppVersion = "A 1.16";     // 版本顯示 (視窗右上角),改版時修改這裡
     TextBox tbToolQ, tbSupDate, tbSupTools;
     PdfDrawing pdf;                 // 匯入的單線圖
     List<string> pdfGases;          // 單線圖上的氣體 (GAS Name 只能選這些;null = 不限制)
@@ -4697,12 +4697,13 @@ class MainForm : Form
 
     void BuildMainPage(TabPage p)
     {
-        TableLayoutPanel root = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 6, Padding = new Padding(4, 4, 4, 0) };
+        TableLayoutPanel root = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 7, Padding = new Padding(4, 4, 4, 0) };
         root.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
         root.RowStyles.Add(new RowStyle(SizeType.Absolute, 78));     // 三張拖曳卡片
         root.RowStyles.Add(new RowStyle(SizeType.Absolute, 98));     // 篩選
         root.RowStyles.Add(new RowStyle(SizeType.Absolute, 150));    // 填寫 (一列 5 格)
         root.RowStyles.Add(new RowStyle(SizeType.Absolute, 58));     // VMBStick / 寫入
+        root.RowStyles.Add(new RowStyle(SizeType.Absolute, 58));     // 更新點位 (來源 → 目標,執行移動)
         root.RowStyles.Add(new RowStyle(SizeType.Absolute, 26));     // 清單標題
         root.RowStyles.Add(new RowStyle(SizeType.Percent, 100));     // 清單
         p.Controls.Add(root);
@@ -4885,6 +4886,37 @@ class MainForm : Form
         root.Controls.Add(fill, 0, 2);
         root.Controls.Add(srow, 0, 3);
 
+        // 更新點位:把「來源」點位的資料搬到「目標」點位 (原本在更新資訊頁)
+        TableLayoutPanel mrow = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 5, RowCount = 1, Margin = new Padding(4, 0, 0, 0) };
+        mrow.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 50)); mrow.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 50));
+        mrow.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 100)); mrow.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 96)); mrow.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 124));
+        Font mf = new Font("Microsoft JhengHei UI", 9f);
+        lblSrcInfo = new Label { AutoSize = true, ForeColor = Color.DimGray, Font = new Font("Microsoft JhengHei UI", 8.5f), Margin = new Padding(8, 3, 0, 0) };
+        lblTgtInfo = new Label { AutoSize = true, ForeColor = Color.DimGray, Font = new Font("Microsoft JhengHei UI", 8.5f), Margin = new Padding(8, 3, 0, 0) };
+        ComboBox mc1 = new RoundCombo { Dock = DockStyle.Fill, Margin = new Padding(0) };
+        ComboBox mc2 = new RoundCombo { Dock = DockStyle.Fill, Margin = new Padding(0) };
+        scSrc = new SearchCombo(mc1); scTgt = new SearchCombo(mc2);
+        for (int k = 0; k < 2; k++)
+        {
+            TableLayoutPanel mc = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 2, Margin = new Padding(0, 0, 8, 0) };
+            mc.RowStyles.Add(new RowStyle(SizeType.Absolute, 22)); mc.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
+            FlowLayoutPanel tl = new FlowLayoutPanel { Dock = DockStyle.Fill, WrapContents = false, Margin = new Padding(0) };
+            tl.Controls.Add(new Label { Text = k == 0 ? "更新點位 來源 (搬出)" : "更新點位 目標 (搬入)", AutoSize = true, ForeColor = Ui.Txt, Font = mf, Margin = new Padding(0, 3, 0, 0) });
+            tl.Controls.Add(k == 0 ? lblSrcInfo : lblTgtInfo);
+            mc.Controls.Add(tl, 0, 0); mc.Controls.Add(k == 0 ? mc1 : mc2, 0, 1);
+            mrow.Controls.Add(mc, k, 0);
+        }
+        chkRecalc = new RoundCheck { Text = "管長重算", Checked = true, AutoSize = true, Anchor = AnchorStyles.Top | AnchorStyles.Left, Margin = new Padding(0, 28, 0, 0) };
+        mrow.Controls.Add(chkRecalc, 2, 0);
+        mc1.TextChanged += delegate { UpdateInfos(); }; mc1.SelectedIndexChanged += delegate { UpdateInfos(); };
+        mc2.TextChanged += delegate { UpdateInfos(); }; mc2.SelectedIndexChanged += delegate { UpdateInfos(); };
+        Button goMove = new RoundButton { Text = "執行移動", Size = new Size(88, 32), Margin = new Padding(0, 20, 8, 0), Primary = true };
+        goMove.Click += delegate { Run(RunMove); };
+        Button reloadMove = new RoundButton { Text = "重新讀取清單", Size = new Size(116, 32), Margin = new Padding(0, 20, 0, 0) };
+        reloadMove.Click += delegate { Run(LoadUpdateRows); };
+        mrow.Controls.Add(goMove, 3, 0); mrow.Controls.Add(reloadMove, 4, 0);
+        root.Controls.Add(mrow, 0, 4);
+
         // --- 第 4 列:清單標題與翻頁 ---
         Panel head = new Panel { Dock = DockStyle.Fill, Margin = new Padding(0) };
         lblCand = new Label { Text = "Book 點位清單 (一個閥箱一行)", Location = new Point(6, 4), AutoSize = true, ForeColor = Ui.Teal, Font = new Font("Microsoft JhengHei UI", 9.5f, FontStyle.Bold) };
@@ -4895,7 +4927,7 @@ class MainForm : Form
         btnCandDown.Click += delegate { ShowCandPage(candPage + 1); };
         ToolTip tipC = new ToolTip(); tipC.SetToolTip(btnCandUp, "上 10 組"); tipC.SetToolTip(btnCandDown, "下 10 組");
         head.Controls.Add(lblCand); head.Controls.Add(btnCandUp); head.Controls.Add(btnCandDown);
-        root.Controls.Add(head, 0, 4);
+        root.Controls.Add(head, 0, 5);
 
         // --- 第 5 列:Book 點位清單 ---
         lvBook = new ListView { View = View.Details, FullRowSelect = true, HideSelection = false, MultiSelect = false, Font = new Font("Microsoft JhengHei UI", 9.5f), OwnerDraw = false };
@@ -4926,7 +4958,7 @@ class MainForm : Form
         };
         Control lvBox = RoundBox.Box(lvBook);
         lvBox.Dock = DockStyle.Fill; lvBox.Margin = new Padding(4, 0, 4, 4);
-        root.Controls.Add(lvBox, 0, 5);
+        root.Controls.Add(lvBox, 0, 6);
 
         // 舊的「最近 10 組閥箱」清單改成看不見的資料來源 (保留選取邏輯),畫面上由 Book 點位清單顯示
         lbCand = new ListBox { Visible = false };
@@ -5060,56 +5092,10 @@ class MainForm : Form
         Font small = new Font("Microsoft JhengHei UI", 8.5f);
         p.Padding = new Padding(10, 12, 10, 8);
 
-        TableLayoutPanel root = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 3, RowCount = 1, Margin = new Padding(0) };
-        root.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 400));
-        root.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 17));
+        TableLayoutPanel root = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 1, Margin = new Padding(0) };
         root.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
         root.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
         p.Controls.Add(root);
-
-        // ===== 左:更新點位 (把來源的資料搬到目標) =====
-        TableLayoutPanel L = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 2, Margin = new Padding(0) };
-        L.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 50)); L.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 50));
-        int ly = 0;
-        Label t1 = new Label { Text = "更新點位", Dock = DockStyle.Fill, ForeColor = Ui.Teal, Font = title, TextAlign = ContentAlignment.MiddleLeft, Margin = new Padding(0) };
-        L.RowStyles.Add(new RowStyle(SizeType.Absolute, 30)); L.Controls.Add(t1, 0, ly); L.SetColumnSpan(t1, 2); ly++;
-        Label hint1 = new Label { Text = "把「來源」點位的填寫資料搬到「目標」點位。", Dock = DockStyle.Fill, ForeColor = Color.DimGray, Font = small, TextAlign = ContentAlignment.TopLeft, Margin = new Padding(0) };
-        L.RowStyles.Add(new RowStyle(SizeType.Absolute, 24)); L.Controls.Add(hint1, 0, ly); L.SetColumnSpan(hint1, 2); ly++;
-
-        lblSrcInfo = new Label { Dock = DockStyle.Fill, ForeColor = Color.DimGray, Font = small, TextAlign = ContentAlignment.MiddleLeft, Margin = new Padding(0) };
-        Label l1 = new Label { Text = "來源", Dock = DockStyle.Fill, ForeColor = Ui.Teal, Font = small, TextAlign = ContentAlignment.BottomLeft, Margin = new Padding(0) };
-        L.RowStyles.Add(new RowStyle(SizeType.Absolute, 22)); L.Controls.Add(l1, 0, ly); L.Controls.Add(lblSrcInfo, 1, ly); ly++;
-        ComboBox c1 = new RoundCombo { Dock = DockStyle.Fill, Margin = new Padding(0, 2, 0, 0) };
-        L.RowStyles.Add(new RowStyle(SizeType.Absolute, 34)); L.Controls.Add(c1, 0, ly); L.SetColumnSpan(c1, 2); ly++;
-        scSrc = new SearchCombo(c1);
-
-        lblTgtInfo = new Label { Dock = DockStyle.Fill, ForeColor = Color.DimGray, Font = small, TextAlign = ContentAlignment.MiddleLeft, Margin = new Padding(0) };
-        Label l2 = new Label { Text = "目標", Dock = DockStyle.Fill, ForeColor = Ui.Teal, Font = small, TextAlign = ContentAlignment.BottomLeft, Margin = new Padding(0, 10, 0, 0) };
-        L.RowStyles.Add(new RowStyle(SizeType.Absolute, 32)); L.Controls.Add(l2, 0, ly); L.Controls.Add(lblTgtInfo, 1, ly); ly++;
-        ComboBox c2 = new RoundCombo { Dock = DockStyle.Fill, Margin = new Padding(0, 2, 0, 0) };
-        L.RowStyles.Add(new RowStyle(SizeType.Absolute, 34)); L.Controls.Add(c2, 0, ly); L.SetColumnSpan(c2, 2); ly++;
-        scTgt = new SearchCombo(c2);
-
-        chkRecalc = new RoundCheck { Text = "管長重算", Checked = true, AutoSize = true, Margin = new Padding(0, 10, 0, 0) };
-        L.RowStyles.Add(new RowStyle(SizeType.Absolute, 36)); L.Controls.Add(chkRecalc, 0, ly); L.SetColumnSpan(chkRecalc, 2); ly++;
-
-        c1.TextChanged += delegate { UpdateInfos(); };
-        c1.SelectedIndexChanged += delegate { UpdateInfos(); };
-        c2.TextChanged += delegate { UpdateInfos(); };
-        c2.SelectedIndexChanged += delegate { UpdateInfos(); };
-
-        Button go = new RoundButton { Text = "執行移動", Dock = DockStyle.Fill, Margin = new Padding(0, 4, 5, 0), Primary = true };
-        Button reload = new RoundButton { Text = "重新讀取清單", Dock = DockStyle.Fill, Margin = new Padding(5, 4, 0, 0) };
-        go.Click += delegate { Run(RunMove); };
-        reload.Click += delegate { Run(LoadUpdateRows); };
-        L.RowStyles.Add(new RowStyle(SizeType.Absolute, 42)); L.Controls.Add(go, 0, ly); L.Controls.Add(reload, 1, ly); ly++;
-        L.RowStyles.Add(new RowStyle(SizeType.Percent, 100)); L.Controls.Add(new Panel { Dock = DockStyle.Fill, Margin = new Padding(0) }, 0, ly);
-        L.RowCount = ly + 1;
-        root.Controls.Add(L, 0, 0);
-
-        Panel vline = new Panel { Dock = DockStyle.Fill, BackColor = Color.Transparent, Margin = new Padding(8, 0, 8, 0) };
-        vline.Paint += delegate (object o, PaintEventArgs e) { using (Pen pn = new Pen(Ui.Line)) e.Graphics.DrawLine(pn, vline.Width / 2, 0, vline.Width / 2, vline.Height); };
-        root.Controls.Add(vline, 1, 0);
 
         // ===== 右:更新供氣機台 =====
         TableLayoutPanel R = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, Margin = new Padding(0) };
@@ -5152,7 +5138,7 @@ class MainForm : Form
         R.RowStyles.Add(new RowStyle(SizeType.Absolute, 82)); R.Controls.Add(bar, 0, 3);
         RichHint rh = new RichHint { Dock = DockStyle.Fill, Margin = new Padding(0), Text = "提醒: 請{打開}book檔  請{關閉}已供氣機台" };
         R.RowStyles.Add(new RowStyle(SizeType.Absolute, 22)); R.Controls.Add(rh, 0, 4); R.RowCount = 5;
-        root.Controls.Add(R, 2, 0);
+        root.Controls.Add(R, 0, 0);
     }
 
     // ---- 已供氣機台:讀檔 / 比對 / 更新 ----
