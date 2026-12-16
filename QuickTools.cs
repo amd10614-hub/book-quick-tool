@@ -11,8 +11,8 @@ using System.Windows.Forms;
 [assembly: AssemblyTitle("Quick book")]
 [assembly: AssemblyProduct("Quick book")]
 [assembly: AssemblyDescription("Excel 輔助工具:VMB 點位的篩選、填寫與整理")]
-[assembly: AssemblyVersion("1.4.0.0")]
-[assembly: AssemblyFileVersion("1.4.0.0")]
+[assembly: AssemblyVersion("1.5.0.0")]
+[assembly: AssemblyFileVersion("1.5.0.0")]
 [assembly: AssemblyCompany("Quick book")]
 [assembly: AssemblyCopyright("Quick book")]
 [assembly: AssemblyTrademark("")]
@@ -20,72 +20,9 @@ using System.Windows.Forms;
 // ===== 以晚期繫結 (late binding) 控制執行中的 Excel,不需要安裝任何元件 =====
 static class Xl
 {
-    // 連到「已經開啟」的 Excel (使用 .NET 內建的 Marshal.GetActiveObject)
-    public static object Pref;       // 找到 Book 的那個 Excel (同時開了好幾個 Excel 視窗/程序時用)
-    public static object App()
-    {
-        if (Pref != null) { try { Get(Pref, "Hwnd"); return Pref; } catch (Exception) { Pref = null; } }
-        try { return Marshal.GetActiveObject("Excel.Application"); }
-        catch (COMException) { throw new Exception("找不到執行中的 Excel,請先開啟 Excel 檔案。"); }
-    }
-
-    [DllImport("user32.dll")] static extern bool EnumWindows(EnumProc cb, IntPtr l);
-    [DllImport("user32.dll")] static extern IntPtr FindWindowEx(IntPtr p, IntPtr after, string cls, string title);
-    [DllImport("user32.dll", CharSet = CharSet.Auto)] static extern int GetClassName(IntPtr h, StringBuilder sb, int n);
-    [DllImport("oleacc.dll")] static extern int AccessibleObjectFromWindow(IntPtr hwnd, uint id, ref Guid riid, [MarshalAs(UnmanagedType.IUnknown)] out object obj);
-    delegate bool EnumProc(IntPtr h, IntPtr l);
-
-    // 列出所有執行中的 Excel (同時開了多個 Excel 程序時,預設只會連到其中一個)
-    public static List<object> AllApps()
-    {
-        List<object> res = new List<object>(); List<int> seen = new List<int>();
-        try { object d = Marshal.GetActiveObject("Excel.Application"); res.Add(d); seen.Add(Int(Get(d, "Hwnd"))); } catch (Exception) { }
-        try
-        {
-            Guid iid = new Guid("00020400-0000-0000-C000-000000000046");
-            EnumWindows(delegate (IntPtr h, IntPtr l)
-            {
-                StringBuilder sb = new StringBuilder(64); GetClassName(h, sb, 64);
-                if (sb.ToString() != "XLMAIN") return true;
-                try
-                {
-                    IntPtr desk = FindWindowEx(h, IntPtr.Zero, "XLDESK", null);
-                    IntPtr w7 = desk == IntPtr.Zero ? IntPtr.Zero : FindWindowEx(desk, IntPtr.Zero, "EXCEL7", null);
-                    object win;
-                    if (w7 != IntPtr.Zero && AccessibleObjectFromWindow(w7, 0xFFFFFFF0u, ref iid, out win) == 0 && win != null)
-                    {
-                        object app = Get(win, "Application"); int hw = Int(Get(app, "Hwnd"));
-                        if (!seen.Contains(hw)) { seen.Add(hw); res.Add(app); }
-                    }
-                }
-                catch (Exception) { }
-                return true;
-            }, IntPtr.Zero);
-        }
-        catch (Exception) { }
-        return res;
-    }
-
-    public static object Get(object o, string name, params object[] args)
-    { return o.GetType().InvokeMember(name, BindingFlags.GetProperty, null, o, args); }
-
-    public static void Set(object o, string name, params object[] args)
-    { o.GetType().InvokeMember(name, BindingFlags.SetProperty, null, o, args); }
-
-    public static object Call(object o, string name, params object[] args)
-    { return o.GetType().InvokeMember(name, BindingFlags.InvokeMethod | BindingFlags.GetProperty, null, o, args); }
-
-    public static object Method(object o, string name, params object[] args)
-    { return o.GetType().InvokeMember(name, BindingFlags.InvokeMethod, null, o, args); }
-
-    public static int Int(object o) { return Convert.ToInt32(o); }
-
     public static string Msg(Exception e)
     {
         while (e.InnerException != null) e = e.InnerException;
-        COMException ce = e as COMException;
-        if (ce != null && (((uint)ce.ErrorCode) == 0x80010001u || ((uint)ce.ErrorCode) == 0x800AC472u))
-            return "Excel 忙碌中,請先結束儲存格編輯狀態 (按 Enter 或 Esc) 再試一次。";
         return e.Message;
     }
 }
@@ -93,7 +30,6 @@ static class Xl
 // ===== 讀取工作表資料 (依標題名稱找欄位,忽略空白與大小寫) =====
 class SheetData
 {
-    public object App, Ws;
     public int R0, C0, NR, NC, HR, TopHR, LastRow, LastCol;   // HR=最下面的標題列 (資料從下一列開始),TopHR=最上面的標題列
     public object[,] V;
     public string BookName = "";
@@ -186,72 +122,15 @@ class SheetData
 
     public static string SheetKey()
     {
-        object app = Xl.App();
-        object ws = Xl.Get(app, "ActiveSheet");
-        object wb = Xl.Get(app, "ActiveWorkbook");
-        return Convert.ToString(Xl.Get(wb, "Name")) + "|" + Convert.ToString(Xl.Get(ws, "Name")) + "|" +
-               Convert.ToString(Xl.Get(Xl.Get(ws, "UsedRange"), "Address"));
+        if (!OfflineBook.Active) return "";
+        return OfflineBook.Path + "|" + OfflineBook.Sheet + "|" + System.IO.File.GetLastWriteTimeUtc(OfflineBook.Path).Ticks;
     }
 
-    // Excel 目前的分頁不是 Book 資料 (例如剛開了使用率或表單檔) 時,自動到其他已開啟的活頁簿/分頁找有 Book 標題的那一張
-    public static SheetData Load(object ws)
+    // 資料來源:拖入的 Book xlsx (直接讀檔,不連 Excel)
+    public static SheetData Load(object unused)
     {
-        if (ws != null) return LoadFrom(ws);
-        if (OfflineBook.Active) return OfflineBook.Get();
-        SheetData first = null; Exception firstEx = null; int c;
-        try { first = LoadFrom(null); if (first.Find("Source /Tool Code", out c) && first.Find("VMB Code", out c)) return first; }
-        catch (Exception ex) { firstEx = ex; }
-        try
-        {
-            foreach (object app in Xl.AllApps())
-            {
-              object wbs = Xl.Get(app, "Workbooks"); int nb = Xl.Int(Xl.Get(wbs, "Count"));
-              for (int i = 1; i <= nb; i++)
-              {
-                object wb = Xl.Get(wbs, "Item", i); object sheets = Xl.Get(wb, "Worksheets"); int ns = Xl.Int(Xl.Get(sheets, "Count"));
-                for (int j = 1; j <= ns; j++)
-                {
-                    object w = Xl.Get(sheets, "Item", j);
-                    try { if (Convert.ToInt32(Xl.Get(w, "Visible")) != -1) continue; } catch (Exception) { }
-                    try
-                    {
-                        SheetData t = LoadFrom(w);
-                        if (t.Find("Source /Tool Code", out c) && t.Find("VMB Code", out c) && t.NR > 20) { Xl.Pref = app; return t; }
-                    }
-                    catch (Exception) { }
-                }
-              }
-            }
-        }
-        catch (Exception) { }
-        if (firstEx != null) throw firstEx;
-        return first;
-    }
-
-    static SheetData LoadFrom(object ws)
-    {
-        SheetData sd = new SheetData();
-        sd.App = ws != null ? Xl.Get(ws, "Application") : Xl.App();
-        sd.Ws = ws != null ? ws : Xl.Get(sd.App, "ActiveSheet");
-        try { sd.BookName = Convert.ToString(Xl.Get(Xl.Get(sd.App, "ActiveWorkbook"), "Name")); } catch (Exception) { }
-        object used = Xl.Get(sd.Ws, "UsedRange");
-        sd.R0 = Xl.Int(Xl.Get(used, "Row"));
-        sd.C0 = Xl.Int(Xl.Get(used, "Column"));
-        sd.NR = Xl.Int(Xl.Get(Xl.Get(used, "Rows"), "Count"));
-        sd.NC = Xl.Int(Xl.Get(Xl.Get(used, "Columns"), "Count"));
-        object raw = Xl.Get(used, "Value2");
-        sd.V = new object[sd.NR, sd.NC];
-        Array arr = raw as Array;
-        if (arr != null)
-        {
-            int l0 = arr.GetLowerBound(0), l1 = arr.GetLowerBound(1);
-            for (int i = 0; i < sd.NR; i++)
-                for (int j = 0; j < sd.NC; j++) sd.V[i, j] = arr.GetValue(l0 + i, l1 + j);
-        }
-        else sd.V[0, 0] = raw;
-
-        Parse(sd);
-        return sd;
+        if (!OfflineBook.Active) throw new Exception("請先拖入 Book xlsx。");
+        return OfflineBook.Get();
     }
 
     // 依標題列找出各欄位 (Excel 即時資料與離線讀檔共用)
@@ -318,10 +197,9 @@ class SheetData
 // ===== 離線模式:不連 Excel,直接讀 Book 的 xlsx 檔 =====
 static class OfflineBook
 {
-    public static bool Enabled = true;          // 勾選「離線讀 Book」
     public static string Path = "", Sheet = "";
     static SheetData cache; static DateTime cacheTime; static string cachePath = "";
-    public static bool Active { get { return Enabled && Path.Length > 0 && System.IO.File.Exists(Path); } }
+    public static bool Active { get { return Path.Length > 0 && System.IO.File.Exists(Path); } }
 
     public static SheetData Get()
     {
@@ -335,6 +213,202 @@ static class OfflineBook
         return sd;
     }
     public static void Reset() { cache = null; }
+}
+
+
+// ===== 直接改 Book 的 xlsx 檔 (不連 Excel):只改指定儲存格,其餘內容原封不動 =====
+static class BookDoc
+{
+    static Dictionary<long, object> edits = new Dictionary<long, object>();     // key = 列 * 100000 + 欄;值 null = 清空
+    static string backedUp = "";
+    public static int Count { get { return edits.Count; } }
+    public static void Set(int row, int col, object v) { edits[(long)row * 100000 + col] = v; }
+    public static void Clear(int row, int col) { edits[(long)row * 100000 + col] = null; }
+    public static void Discard() { edits.Clear(); }
+
+    static string ColName(int n) { string s = ""; while (n > 0) { int m = (n - 1) % 26; s = (char)('A' + m) + s; n = (n - 1) / 26; } return s; }
+
+    // 日期格式的儲存格樣式 (cellXfs 索引)
+    static HashSet<int> DateStyles(Dictionary<string, byte[]> z, out HashSet<int> textStyles)
+    {
+        HashSet<int> date = new HashSet<int>(); textStyles = new HashSet<int>();
+        if (!z.ContainsKey("xl/styles.xml")) return date;
+        System.Xml.XmlDocument d = SgForm.Xml(z["xl/styles.xml"]);
+        Dictionary<int, string> custom = new Dictionary<int, string>();
+        foreach (System.Xml.XmlNode n in d.GetElementsByTagName("numFmt"))
+        {
+            System.Xml.XmlElement e = (System.Xml.XmlElement)n; int id;
+            if (int.TryParse(e.GetAttribute("numFmtId"), out id)) custom[id] = e.GetAttribute("formatCode");
+        }
+        System.Xml.XmlNode xfs = null;
+        foreach (System.Xml.XmlNode n in d.GetElementsByTagName("cellXfs")) xfs = n;
+        if (xfs == null) return date;
+        int idx = 0;
+        foreach (System.Xml.XmlNode n in xfs.ChildNodes)
+        {
+            System.Xml.XmlElement e = n as System.Xml.XmlElement; if (e == null) continue;
+            int nf; int.TryParse(e.GetAttribute("numFmtId"), out nf);
+            bool isDate = (nf >= 14 && nf <= 22) || (nf >= 27 && nf <= 36) || (nf >= 45 && nf <= 47) || (nf >= 50 && nf <= 58);
+            string code;
+            if (custom.TryGetValue(nf, out code)) { string c2 = Regex.Replace(code, "\"[^\"]*\"|\\[[^\\]]*\\]", ""); isDate = Regex.IsMatch(c2, "[ymd]", RegexOptions.IgnoreCase); }
+            if (isDate) date.Add(idx);
+            if (nf == 49) textStyles.Add(idx);
+            idx++;
+        }
+        return date;
+    }
+
+    static string Esc(string s) { return s.Replace("&", "&amp;").Replace("<", "&lt;").Replace(">", "&gt;"); }
+
+    static string NewCell(string addr, string style, object v, bool dateStyle, bool textStyle)
+    {
+        string sa = style.Length > 0 ? " s=\"" + style + "\"" : "";
+        if (v == null) return "<c r=\"" + addr + "\"" + sa + "/>";
+        if (v is double) return "<c r=\"" + addr + "\"" + sa + "><v>" + ((double)v).ToString("R", CultureInfo.InvariantCulture) + "</v></c>";
+        string t = Convert.ToString(v, CultureInfo.InvariantCulture);
+        if (t.Length == 0) return "<c r=\"" + addr + "\"" + sa + "/>";
+        DateTime dt; double num;
+        if (dateStyle && DateTime.TryParseExact(t, new string[] { "yyyy/M/d", "yyyy-M-d", "yyyy/MM/dd", "yyyy-MM-dd" }, CultureInfo.InvariantCulture, DateTimeStyles.None, out dt))
+            return "<c r=\"" + addr + "\"" + sa + "><v>" + ((dt - new DateTime(1899, 12, 30)).TotalDays).ToString("R", CultureInfo.InvariantCulture) + "</v></c>";
+        if (!textStyle && Regex.IsMatch(t, @"^-?\d+(\.\d+)?$") && t.Length < 15 && double.TryParse(t, NumberStyles.Float, CultureInfo.InvariantCulture, out num))
+            return "<c r=\"" + addr + "\"" + sa + "><v>" + t + "</v></c>";
+        return "<c r=\"" + addr + "\"" + sa + " t=\"inlineStr\"><is><t xml:space=\"preserve\">" + Esc(t) + "</t></is></c>";
+    }
+
+    // 在一列的 XML 裡改 (或新增) 一個儲存格;遇到有公式的儲存格就不改,回傳 false
+    static bool EditRow(ref string rowXml, int row, int col, object v, HashSet<int> dateSt, HashSet<int> textSt, out string err)
+    {
+        err = "";
+        string addr = ColName(col) + row;
+        int openEnd = rowXml.IndexOf('>');
+        bool selfClose = rowXml[openEnd - 1] == '/';
+        string head, body, tail;
+        if (selfClose) { head = rowXml.Substring(0, openEnd - 1) + ">"; body = ""; tail = "</row>"; }
+        else { head = rowXml.Substring(0, openEnd + 1); int ce = rowXml.LastIndexOf("</row>"); body = rowXml.Substring(openEnd + 1, ce - openEnd - 1); tail = "</row>"; }
+        int pos = 0, insertAt = body.Length; int foundS = -1, foundE = -1;
+        while (true)
+        {
+            int cs = body.IndexOf("<c ", pos, StringComparison.Ordinal);
+            if (cs < 0) break;
+            int ae = body.IndexOf('>', cs);
+            string tag = body.Substring(cs, ae - cs + 1);
+            Match mr = Regex.Match(tag, "\\sr=\"([A-Z]+)(\\d+)\"");
+            int cc = 0; if (mr.Success) foreach (char ch in mr.Groups[1].Value) cc = cc * 26 + (ch - 'A' + 1);
+            int ce2 = tag.EndsWith("/>") ? ae + 1 : body.IndexOf("</c>", ae, StringComparison.Ordinal) + 4;
+            if (cc == col) { foundS = cs; foundE = ce2; break; }
+            if (cc > col) { insertAt = cs; break; }
+            pos = ce2;
+        }
+        string style = "";
+        if (foundS >= 0)
+        {
+            string old = body.Substring(foundS, foundE - foundS);
+            if (old.Contains("<f>") || old.Contains("<f ")) { err = "儲存格 " + addr + " 有公式,不能直接改"; return false; }
+            Match ms = Regex.Match(old.Substring(0, old.IndexOf('>') + 1), "\\ss=\"(\\d+)\"");
+            if (ms.Success) style = ms.Groups[1].Value;
+        }
+        else
+        {
+            // 新儲存格沿用該列的樣式:取該列同欄左右鄰居沒有意義,保持無樣式
+            Match mrs = Regex.Match(head, "\\ss=\"(\\d+)\"\\scustomFormat=\"1\"");
+            if (mrs.Success) style = mrs.Groups[1].Value;
+        }
+        int si; int.TryParse(style, out si);
+        string nc = NewCell(addr, style, v, style.Length > 0 && dateSt.Contains(si), style.Length > 0 && textSt.Contains(si));
+        if (foundS >= 0) body = body.Substring(0, foundS) + nc + body.Substring(foundE);
+        else body = body.Substring(0, insertAt) + nc + body.Substring(insertAt);
+        rowXml = head + body + tail;
+        return true;
+    }
+
+    // 寫入所有暫存的修改 (Book 在 Excel 開著時檔案被鎖住,會回傳錯誤訊息)
+    public static string Commit(string path, string sheet)
+    {
+        if (edits.Count == 0) return "";
+        string err = "";
+        try
+        {
+            if (backedUp != path)
+            {
+                string bak = path + ".bak";
+                if (System.IO.File.Exists(bak)) System.IO.File.SetAttributes(bak, System.IO.FileAttributes.Normal);
+                System.IO.File.Copy(path, bak, true);
+                System.IO.File.SetAttributes(bak, System.IO.FileAttributes.Normal);
+                backedUp = path;
+            }
+            Dictionary<string, byte[]> z = SgForm.ReadZip(path);
+            string sp = SgForm.SheetPathOf(z, sheet);
+            string xml = Encoding.UTF8.GetString(z[sp]);
+            HashSet<int> textSt; HashSet<int> dateSt = DateStyles(z, out textSt);
+            int sdStart = xml.IndexOf("<sheetData");
+            int sdEnd = xml.IndexOf("</sheetData>");
+            if (sdStart < 0 || sdEnd < 0) throw new Exception("工作表格式不符。");
+            // 依列分組
+            SortedDictionary<int, List<KeyValuePair<int, object>>> byRow = new SortedDictionary<int, List<KeyValuePair<int, object>>>();
+            foreach (KeyValuePair<long, object> kv in edits)
+            {
+                int r = (int)(kv.Key / 100000), c = (int)(kv.Key % 100000);
+                if (!byRow.ContainsKey(r)) byRow[r] = new List<KeyValuePair<int, object>>();
+                byRow[r].Add(new KeyValuePair<int, object>(c, kv.Value));
+            }
+            StringBuilder o = new StringBuilder(xml.Length + 4096);
+            int cur = 0;
+            foreach (KeyValuePair<int, List<KeyValuePair<int, object>>> br in byRow)
+            {
+                int r = br.Key;
+                string key = "<row r=\"" + r + "\"";
+                int rs = sdStart;
+                int found = -1;
+                while (true)
+                {
+                    int i = xml.IndexOf(key, rs, StringComparison.Ordinal);
+                    if (i < 0 || i > sdEnd) break;
+                    char nx = xml[i + key.Length];
+                    if (nx == ' ' || nx == '>' || nx == '/') { found = i; break; }
+                    rs = i + 1;
+                }
+                string rowXml; int rowEnd;
+                if (found >= 0)
+                {
+                    int ae = xml.IndexOf('>', found);
+                    rowEnd = xml[ae - 1] == '/' ? ae + 1 : xml.IndexOf("</row>", ae, StringComparison.Ordinal) + 6;
+                    rowXml = xml.Substring(found, rowEnd - found);
+                }
+                else
+                {
+                    // 這一列不存在:插在第一個比它大的列前面
+                    int ins = sdEnd;
+                    for (int k = r + 1; k <= r + 200; k++)
+                    {
+                        string k2 = "<row r=\"" + k + "\"";
+                        int i = xml.IndexOf(k2, sdStart, StringComparison.Ordinal);
+                        if (i >= 0 && i < sdEnd) { ins = i; break; }
+                    }
+                    found = ins; rowEnd = ins;
+                    rowXml = "<row r=\"" + r + "\"/>";
+                }
+                if (found < cur) throw new Exception("內部錯誤:列順序不正確。");
+                foreach (KeyValuePair<int, object> ce in br.Value)
+                {
+                    string e1;
+                    if (!EditRow(ref rowXml, r, ce.Key, ce.Value, dateSt, textSt, out e1)) throw new Exception(e1);
+                }
+                o.Append(xml, cur, found - cur);
+                o.Append(rowXml);
+                cur = rowEnd;
+            }
+            o.Append(xml, cur, xml.Length - cur);
+            Dictionary<string, byte[]> parts = new Dictionary<string, byte[]>();
+            parts[sp] = new UTF8Encoding(false).GetBytes(o.ToString());
+            SgForm.PatchParts(path, parts);
+            OfflineBook.Reset();
+            edits.Clear();
+        }
+        catch (System.IO.IOException ex) { err = "寫不進 Book 檔,可能還在 Excel 開著。請先在 Excel 關閉這份 Book,再按一次。(" + ex.Message + ")"; }
+        catch (UnauthorizedAccessException ex) { err = "沒有權限寫入 Book 檔,請確認檔案沒有被 Excel 開著、也不是唯讀。(" + ex.Message + ")"; }
+        catch (Exception ex) { err = "寫入 Book 失敗:" + ex.Message; }
+        return err;
+    }
 }
 
 static class XlsxGrid
@@ -4124,7 +4198,7 @@ class MainForm : Form
     Label lblPipe;
     const string NoChange = "(不變更)";
     const string DefaultSupply = "預排";   // 自動填寫分頁 Supply Status 的預設值
-    const string AppVersion = "A 1.04";     // 版本顯示 (視窗右上角),改版時修改這裡
+    const string AppVersion = "A 1.05";     // 版本顯示 (視窗右上角),改版時修改這裡
     TextBox tbToolQ, tbSupDate, tbSupTools;
     PdfDrawing pdf;                 // 匯入的單線圖
     List<string> pdfGases;          // 單線圖上的氣體 (GAS Name 只能選這些;null = 不限制)
@@ -4170,7 +4244,6 @@ class MainForm : Form
     string lastKey = "";
     string autoMach = "";
     object lastWs;
-    RoundCheck chkOffline;
     int lastStickCol;
     bool suppressSelect;
     bool rebuilding;
@@ -4241,15 +4314,12 @@ class MainForm : Form
         updTimer.Start();
 
         status = new StatusBanner { Location = new Point(8, 796), Size = new Size(1044, 66), ForeColor = Color.DimGray, Anchor = AnchorStyles.Bottom | AnchorStyles.Left | AnchorStyles.Right };
-        status.Text = "請先切換到資料所在的工作表。";
+        status.Text = "請把 Book xlsx 拖進視窗開始 (直接讀檔,不需要開 Excel)。";
         Controls.Add(status);
 
         chkTop = new RoundCheck { Text = "視窗置頂 (浮在 Excel 上方)", Checked = true, Location = new Point(14, 870), AutoSize = true, Anchor = AnchorStyles.Bottom | AnchorStyles.Left };
         chkTop.CheckedChanged += delegate { TopMost = chkTop.Checked; };
         Controls.Add(chkTop);
-        chkOffline = new RoundCheck { Text = "離線讀 Book", Checked = true, Location = new Point(268, 870), AutoSize = true, Anchor = AnchorStyles.Bottom | AnchorStyles.Left };
-        chkOffline.CheckedChanged += delegate { OfflineBook.Enabled = chkOffline.Checked; OfflineBook.Reset(); SetStatus(true, chkOffline.Checked ? "離線模式:直接讀拖入的 Book 檔,不連 Excel。" : "已改回連 Excel 讀取目前開著的 Book。"); };
-        Controls.Add(chkOffline);
 
         tabs.SelectedIndexChanged += delegate { RefreshSteps(); };
         tabs.SelectedIndexChanged += delegate
@@ -4974,11 +5044,7 @@ class MainForm : Form
         List<string> vals = new List<string>(); HashSet<string> seen = new HashSet<string>(StringComparer.Ordinal);
         foreach (BookEnt e in book) if (want.Contains(K(e.Tool)) && seen.Add(e.Tool)) vals.Add(e.Tool);
         if (vals.Count == 0) { SetStatus(false, "Book 裡找不到已供氣機台檔內的機台" + (fam.Length > 0 ? " (只看機台碼第六位為「" + FamLetters(fam) + "」的機台)" : "") + "。"); return; }
-        int cT = sd.Need("Source /Tool Code");
-        List<KeyValuePair<int, string>> crit = new List<KeyValuePair<int, string>>();
-        crit.Add(new KeyValuePair<int, string>(cT, vals.Count == 1 ? "=" + vals[0] : string.Join("\u0001", vals.ToArray())));
-        ApplyAutoFilter(sd, crit);
-        SetStatus(true, "已在 Excel Book 篩選出已供氣機台檔內的 " + vals.Count + " 台機台" + (fam.Length > 0 ? " (" + fam + ",機台碼第六位「" + FamLetters(fam) + "」)" : "") + "。要看全部請按「清除篩選」。");
+        SetStatus(true, "Book 裡有已供氣機台檔內的已供氣機台檔內的 " + vals.Count + " 台機台" + (fam.Length > 0 ? " (" + fam + ",機台碼第六位「" + FamLetters(fam) + "」)" : "") + "。要看全部請按「清除篩選」。");
     }
 
     // 橘:依 Book 的 GAS Name,把已供氣機台檔裡「整台 (氣體空白)」與「其他氣體」展開成明確的氣體列 (覆蓋原檔)
@@ -5031,19 +5097,10 @@ class MainForm : Form
     }
 
     // 粉:依已供氣機台,把 Book 的 Supply Status 預排 → 供氣中,並填入供氣日期
-    // 離線模式 (不連 Excel) 時,需要直接改 Excel 的動作先擋下來
-    bool OfflineBlocked()
-    {
-        if (!OfflineBook.Active) return false;
-        SetStatus(false, "離線模式不連 Excel,這個動作需要直接改 Excel 的 Book。\n請取消勾選下方「離線讀 Book」並開啟 Excel 再做 (離線改 Book 檔會在下一版提供)。");
-        return true;
-    }
-
     void SupplyToBook()
     {
-        if (OfflineBlocked()) return;
         if (supplyFile == null) { SetStatus(false, "請先拖入已供氣機台 xlsx。"); return; }
-        SheetData sd; List<BookEnt> book = BookEntries(out sd, true);      // 寫入一定用 Excel 目前開著的 Book
+        SheetData sd; List<BookEnt> book = BookEntries(out sd, true);      // 直接讀 Book 檔
         if (bookFile != null && sd.BookName.Length > 0 && !string.Equals(sd.BookName, bookFile.FileName, StringComparison.OrdinalIgnoreCase))
         { SetStatus(false, "Excel 目前的活頁簿是「" + sd.BookName + "」,和拖入的 Book「" + bookFile.FileName + "」不同,沒有寫入。請在 Excel 切到拖入的那份 Book 再按一次。"); return; }
         string famLock = SupplyBookFamily(sd);
@@ -5065,12 +5122,12 @@ class MainForm : Form
         sb.AppendLine(); sb.AppendLine("同時會更新已供氣機台檔「" + supplyFile.FileName + "」的「book更新狀態」:有日期的對應列填 Y,Book 沒有的機台標「book無」。"); sb.AppendLine("此動作無法復原,建議先備份。是否繼續?");
         // Book 沒有要改的列時,直接更新已供氣機台檔的「book更新狀態」,不再詢問
         if (todo.Count > 0 && MessageBox.Show(this, sb.ToString(), "預排 → 供氣中", MessageBoxButtons.YesNo, MessageBoxIcon.Warning) != DialogResult.Yes) { SetStatus(false, "已取消。"); return; }
-        object cells = Xl.Get(sd.Ws, "Cells");
         foreach (SupCmp c in todo)
         {
-            if (c.Kind == "set") WriteText(cells, c.B.Row, cSup, "供氣中");
-            if (hasDate && c.Date.HasValue) WriteText(cells, c.B.Row, cDate, c.Date.Value.ToString("yyyy/MM/dd"));
+            if (c.Kind == "set") WriteText(c.B.Row, cSup, "供氣中");
+            if (hasDate && c.Date.HasValue) WriteText(c.B.Row, cDate, c.Date.Value.ToString("yyyy/MM/dd"));
         }
+        if (todo.Count > 0 && CommitBook().Length > 0) return;
         // 已供氣機台檔裡有日期的對應列,「book更新狀態」填 Y (和 Book 同時更新)
         List<int> mark = new List<int>();
         foreach (SupCmp c in cmpL) if (c.S != null && c.S.Date.HasValue && (c.Kind == "set" || c.Kind == "date" || c.Kind == "ok") && !mark.Contains(c.S.Row)) mark.Add(c.S.Row);
@@ -5137,7 +5194,6 @@ class MainForm : Form
 
     void RunMove()
     {
-        if (OfflineBlocked()) return;
         RowItem s = scSrc.Selected, t = scTgt.Selected;
         if (s == null || t == null) { SetStatus(false, "請從清單選擇(或完整輸入)來源與目標的 VMB Code-VMBStick。"); return; }
         if (s.Row == t.Row) { SetStatus(false, "來源和目標是同一個點位。"); return; }
@@ -5159,15 +5215,8 @@ class MainForm : Form
         int[] cols = new int[n];
         for (int i = 0; i < n; i++) cols[i] = sd.ColOf(hdrs[i]);
 
-        object cells = Xl.Get(sd.Ws, "Cells");
         object[] sv = new object[n];
-        string[] fmt = new string[n];
-        for (int i = 0; i < n; i++)
-        {
-            object cs = Xl.Get(cells, "Item", s.Row, cols[i]);
-            sv[i] = Xl.Get(cs, "Value2");
-            fmt[i] = Convert.ToString(Xl.Get(cs, "NumberFormat"));
-        }
+        for (int i = 0; i < n; i++) sv[i] = sd.V[s.Row - sd.R0, cols[i] - sd.C0];
 
         // 管線長度:依新點位與機台柱位重新計算 (差值 + 12~16,取 4 的倍數)
         string pipeNote = "";
@@ -5199,27 +5248,20 @@ class MainForm : Form
         if (MessageBox.Show(this, msg, "確認移動", MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes)
         { SetStatus(false, "已取消。"); return; }
 
-        // 寫入目標
+        // 寫入目標 / 清空來源 (直接改 Book 檔)
         for (int i = 0; i < n; i++)
         {
-            object ct = Xl.Get(cells, "Item", t.Row, cols[i]);
             object v = sv[i];
             string vs = v as string;
-            if (v == null || (vs != null && vs.Length == 0)) { Xl.Call(ct, "ClearContents"); continue; }
-            if (fmt[i].Length > 0 && fmt[i] != "General") Xl.Set(ct, "NumberFormat", fmt[i]);
-            if (vs != null && Regex.IsMatch(vs, @"^[\d\s/.:\-]+$")) v = "'" + vs;   // 避免文字被轉成日期或數字
-            Xl.Set(ct, "Value2", v);
+            if (v == null || (vs != null && vs.Length == 0)) BookDoc.Clear(t.Row, cols[i]);
+            else BookDoc.Set(t.Row, cols[i], v);
         }
-        // 清空來源
         for (int i = 0; i < n; i++)
         {
-            object cs = Xl.Get(cells, "Item", s.Row, cols[i]);
-            if (i == MvSupply) Xl.Set(cs, "Value2", "空");
-            else Xl.Call(cs, "ClearContents");
+            if (i == MvSupply) BookDoc.Set(s.Row, cols[i], "空");
+            else BookDoc.Clear(s.Row, cols[i]);
         }
-
-        Xl.Call(sd.Ws, "Activate");
-        Xl.Call(Xl.App(), "Goto", Xl.Get(cells, "Item", t.Row, cStick > 0 ? cStick : cCode), true);
+        if (CommitBook().Length > 0) return;
         LoadUpdateRows();
         SetStatus(true, "已把 " + s.Key + " 移到 " + t.Key + "。" + pipeNote);
     }
@@ -5246,71 +5288,34 @@ class MainForm : Form
         });
     }
 
-    // 拖放 PDF:用 Windows 的 WM_DROPFILES (以系統管理員身分執行時也能接收檔案)
-    [System.Runtime.InteropServices.DllImport("shell32.dll")] static extern void DragAcceptFiles(IntPtr h, bool accept);
-    [System.Runtime.InteropServices.DllImport("shell32.dll", CharSet = CharSet.Unicode)] static extern uint DragQueryFile(IntPtr hDrop, uint i, System.Text.StringBuilder buf, uint cch);
-    [System.Runtime.InteropServices.DllImport("shell32.dll")] static extern void DragFinish(IntPtr hDrop);
-    [System.Runtime.InteropServices.DllImport("user32.dll")] static extern bool ChangeWindowMessageFilterEx(IntPtr h, uint msg, uint action, IntPtr info);
-
-    protected override void OnHandleCreated(EventArgs e)
-    {
-        base.OnHandleCreated(e);
-        try
-        {
-            foreach (uint m in new uint[] { 0x233, 0x49, 0x4A }) ChangeWindowMessageFilterEx(Handle, m, 1, IntPtr.Zero);
-            DragAcceptFiles(Handle, true);
-            AcceptDropOn(this);
-        }
-        catch (Exception) { }
-    }
-
-    class DropHook : NativeWindow
-    {
-        public Action<IntPtr> OnDrop;
-        protected override void WndProc(ref Message m)
-        {
-            if (m.Msg == 0x233) { if (OnDrop != null) OnDrop(m.WParam); return; }
-            base.WndProc(ref m);
-        }
-    }
-    List<DropHook> dropHooks = new List<DropHook>();
-    List<IntPtr> dropHandles = new List<IntPtr>();
-
-    void AcceptDropOn(Control c)
+    // 拖放檔案:使用 WinForms 內建的拖放 (不呼叫系統底層函式)
+    void EnableDrop(Control c)
     {
         foreach (Control ch in c.Controls)
         {
-            try
+            if (!dropSeen.Contains(ch))
             {
-                if (ch.IsHandleCreated && !dropHandles.Contains(ch.Handle))
-                {
-                    dropHandles.Add(ch.Handle);
-                    ChangeWindowMessageFilterEx(ch.Handle, 0x233, 1, IntPtr.Zero);
-                    DragAcceptFiles(ch.Handle, true);
-                    DropHook h = new DropHook(); h.OnDrop = HandleDrop; h.AssignHandle(ch.Handle); dropHooks.Add(h);
-                }
+                dropSeen.Add(ch);
+                ch.AllowDrop = true;
+                ch.DragEnter += OnFileDragEnter;
+                ch.DragDrop += OnFileDragDrop;
             }
-            catch (Exception) { }
-            AcceptDropOn(ch);
+            EnableDrop(ch);
         }
     }
+    HashSet<Control> dropSeen = new HashSet<Control>();
+    void AcceptDropOn(Control c) { EnableDrop(c); }
 
-    void HandleDrop(IntPtr hDrop)
+    void OnFileDragEnter(object sender, DragEventArgs e)
+    { e.Effect = e.Data.GetDataPresent(DataFormats.FileDrop) ? DragDropEffects.Copy : DragDropEffects.None; }
+
+    void OnFileDragDrop(object sender, DragEventArgs e)
     {
+        string[] dropped = e.Data.GetData(DataFormats.FileDrop) as string[];
         List<string> files = new List<string>();
-        try
-        {
-            uint n = DragQueryFile(hDrop, 0xFFFFFFFF, null, 0);
-            for (uint i = 0; i < n; i++)
-            {
-                System.Text.StringBuilder sb = new System.Text.StringBuilder(1024);
-                DragQueryFile(hDrop, i, sb, 1024);
-                string fn = sb.ToString();
+        if (dropped != null)
+            foreach (string fn in dropped)
                 if (fn.EndsWith(".pdf", StringComparison.OrdinalIgnoreCase) || fn.EndsWith(".xlsx", StringComparison.OrdinalIgnoreCase) || fn.EndsWith(".xlsm", StringComparison.OrdinalIgnoreCase)) files.Add(fn);
-            }
-        }
-        catch (Exception) { }
-        try { DragFinish(hDrop); } catch (Exception) { }
         if (files.Count == 0) { SetStatus(false, "請拖入 TUMs xlsx (單線圖)、Book 或其他 xlsx。"); return; }
         BeginInvoke(new MethodInvoker(delegate
         {
@@ -5345,14 +5350,9 @@ class MainForm : Form
     {
         base.OnShown(e);
         try { UniformHeights(); } catch (Exception) { }
-        try { AcceptDropOn(this); } catch (Exception) { }
-        tabs.SelectedIndexChanged += delegate { try { AcceptDropOn(this); } catch (Exception) { } };
-    }
-
-    protected override void WndProc(ref Message m)
-    {
-        if (m.Msg == 0x233) { HandleDrop(m.WParam); return; }
-        base.WndProc(ref m);
+        AllowDrop = true; DragEnter += OnFileDragEnter; DragDrop += OnFileDragDrop;
+        try { EnableDrop(this); } catch (Exception) { }
+        tabs.SelectedIndexChanged += delegate { try { EnableDrop(this); } catch (Exception) { } };
     }
 
     string pdfPath;
@@ -6297,25 +6297,6 @@ class MainForm : Form
     // 把 Take_Off_No 寫進 TUMs 表單 SG 分頁 (表單開在 Excel 就直接寫並存檔,否則改檔案);回傳錯誤訊息,空字串 = 成功
     string WriteTakeOff(Dictionary<int, string> vals)
     {
-        int written = 0;
-        try
-        {
-            object app = Xl.App();
-            object wbs = Xl.Get(app, "Workbooks");
-            int n = Xl.Int(Xl.Get(wbs, "Count"));
-            for (int i = 1; i <= n; i++)
-            {
-                object wb = Xl.Get(wbs, "Item", i);
-                string fn = Convert.ToString(Xl.Get(wb, "FullName"));
-                if (K(fn) != K(form.Path) && K(Convert.ToString(Xl.Get(wb, "Name"))) != K(form.FileName)) continue;
-                object cells = Xl.Get(Xl.Get(Xl.Get(wb, "Worksheets"), "Item", "SG"), "Cells");
-                foreach (KeyValuePair<int, string> kv in vals)
-                { object cell = Xl.Get(cells, "Item", kv.Key, form.TakeCol); Xl.Set(cell, "Value2", kv.Value); written++; }
-                Xl.Method(wb, "Save");
-                return "";
-            }
-        }
-        catch (Exception ex) { if (written > 0) return "寫到一半失敗:" + Xl.Msg(ex) + "(已清 " + written + " 列)"; }
         try { SgForm.WriteCells(form.Path, "SG", form.TakeCol, vals); return ""; }
         catch (Exception ex) { return ex.Message + "(檔案若被其他程式鎖住,請先關閉再試)"; }
     }
@@ -6581,39 +6562,12 @@ class MainForm : Form
         if (MessageBox.Show(this, msg, "確認", MessageBoxButtons.YesNo, warn.Length > 0 ? MessageBoxIcon.Warning : MessageBoxIcon.Question) != DialogResult.Yes)
         { SetStatus(false, "已取消。"); return; }
 
-        // 表單若已在 Excel 開著,直接寫進去 (不存檔,請自行存檔);否則改檔案
-        int written = 0; bool viaExcel = false;
-        try
-        {
-            object app = Xl.App();
-            object wbs = Xl.Get(app, "Workbooks");
-            int n = Xl.Int(Xl.Get(wbs, "Count"));
-            for (int i = 1; i <= n && !viaExcel; i++)
-            {
-                object wb = Xl.Get(wbs, "Item", i);
-                string fn = Convert.ToString(Xl.Get(wb, "FullName"));
-                if (K(fn) != K(form.Path) && K(Convert.ToString(Xl.Get(wb, "Name"))) != K(form.FileName)) continue;
-                object ws = Xl.Get(Xl.Get(wb, "Worksheets"), "Item", "SG");
-                object cells = Xl.Get(ws, "Cells");
-                foreach (KeyValuePair<int, string> kv in vals)
-                { Xl.Set(Xl.Get(cells, "Item", kv.Key, form.TakeCol), "Value2", kv.Value); written++; }
-                Xl.Method(wb, "Save");
-                viaExcel = true;
-            }
-        }
-        catch (Exception ex)
-        {
-            if (written > 0) { SetStatus(false, "寫入到一半失敗:" + Xl.Msg(ex) + "(已寫 " + written + " 列)"); return; }
-        }
-        if (!viaExcel)
-        {
-            try { SgForm.WriteCells(form.Path, "SG", form.TakeCol, vals); }
-            catch (Exception ex) { SetStatus(false, "寫入表單失敗:" + ex.Message + "(檔案若被其他程式鎖住,請先關閉再試)"); return; }
-        }
+        try { SgForm.WriteCells(form.Path, "SG", form.TakeCol, vals); }
+        catch (Exception ex) { SetStatus(false, "寫入表單失敗:" + ex.Message + "(檔案若被 Excel 或其他程式開著,請先關閉再試)"); return; }
         foreach (CmpRow c in todo) c.F.TakeOff = c.TakeNew;
         RunFormCompare();
         SetStatus(true, "已寫入 " + vals.Count + " 列的 Take_Off_No"
-            + (viaExcel ? ",已在 Excel 儲存,覆蓋原檔。" : ",已直接覆蓋原檔。"));
+            + ",已直接覆蓋原檔。");
     }
 
     // 多台同時篩選:輸入多個機台名稱 (或簡碼/別名),符合任一個就列出,清單依輸入順序排列
@@ -6650,7 +6604,6 @@ class MainForm : Form
         if (vals.Count == 0) pc.Add(new KeyValuePair<int, string>(cField, "=" + terms[0]));
         else if (vals.Count == 1) pc.Add(new KeyValuePair<int, string>(cField, "=" + vals[0]));
         else pc.Add(new KeyValuePair<int, string>(cField, string.Join("\u0001", vals.ToArray())));
-        ApplyAutoFilter(sd, pc);
 
         // 清單:依輸入的順序排列,同一台再依列號
         List<int> order = new List<int>();
@@ -6690,7 +6643,6 @@ class MainForm : Form
     // 把目前輸入的機台中,Supply Status 為「預排」的列改成「供氣中」
     void PtsToSupplying()
     {
-        if (OfflineBlocked()) return;
         List<string> terms = SplitTerms(tbSupTools.Text, true);
         if (terms.Count == 0) { SetStatus(false, "請先輸入要改成供氣中的機台 (可多台)。"); return; }
         int fi = 0;
@@ -6720,12 +6672,12 @@ class MainForm : Form
             + "\n\n此動作無法復原,建議先備份。是否繼續?";
         if (MessageBox.Show(this, msg, "確認", MessageBoxButtons.YesNo, MessageBoxIcon.Warning) != DialogResult.Yes)
         { SetStatus(false, "已取消。"); return; }
-        object cells = Xl.Get(sd.Ws, "Cells");
         foreach (int r in rows)
         {
-            WriteText(cells, r, cSup, "供氣中");
-            if (cSupDate > 0) WriteText(cells, r, cSupDate, supDate);
+            WriteText(r, cSup, "供氣中");
+            if (cSupDate > 0) WriteText(r, cSupDate, supDate);
         }
+        if (CommitBook().Length > 0) return;
         SetStatus(true, "已把 " + rows.Count + " 列的 Supply Status 由「預排」改成「供氣中」" + (cSupDate > 0 ? ",Supply Date 填入 " + supDate : "") + "。");
     }
 
@@ -7117,52 +7069,7 @@ class MainForm : Form
         return true;
     }
 
-    void ApplyExcelFilter(SheetData sd, List<KeyValuePair<int, string>> crit)
-    {
-        if (sd.Ws == null) return;          // 離線模式不動 Excel,篩選只在程式裡算
-        List<KeyValuePair<int, string>> list = new List<KeyValuePair<int, string>>();
-        foreach (KeyValuePair<int, string> kv in crit)
-            list.Add(new KeyValuePair<int, string>(kv.Key, kv.Value.IndexOf('\u0001') >= 0 ? kv.Value : "=" + kv.Value));
-        ApplyAutoFilter(sd, list);
-    }
-
-    // crit 的值是完整的篩選條件字串 (例如 "=abc"、"*abc*")。
-    // 先以最下面的標題列當篩選標題;若 Excel 不接受 (例如標題儲存格被合併),改從最上面的標題列重試。
-    void ApplyAutoFilter(SheetData sd, List<KeyValuePair<int, string>> crit)
-    {
-        try { ApplyAF(sd, sd.HR, crit); }
-        catch (Exception)
-        {
-            if (sd.TopHR >= sd.HR) throw;
-            ApplyAF(sd, sd.TopHR, crit);
-        }
-    }
-
-    void ApplyAF(SheetData sd, int startRow, List<KeyValuePair<int, string>> crit)
-    {
-        object cells = Xl.Get(sd.Ws, "Cells");
-        object tl = Xl.Get(cells, "Item", startRow, sd.C0);
-        object br = Xl.Get(cells, "Item", sd.LastRow, sd.LastCol);
-        object rng = Xl.Call(sd.Ws, "Range", tl, br);
-        if (Convert.ToBoolean(Xl.Get(sd.Ws, "AutoFilterMode"))) Xl.Set(sd.Ws, "AutoFilterMode", false);
-        foreach (KeyValuePair<int, string> kv in crit)
-        {
-            int fld = kv.Key - sd.C0 + 1;
-            if (kv.Value.IndexOf('\u0001') >= 0)
-            {
-                string[] vs = kv.Value.Split(new char[] { '\u0001' });
-                object[] arr = new object[vs.Length];
-                for (int i = 0; i < vs.Length; i++) arr[i] = vs[i];
-                Xl.Call(rng, "AutoFilter", fld, (object)arr, 7);     // 7 = xlFilterValues (多個值)
-            }
-            else if (kv.Value.Length > 1 && kv.Value[0] == '=')
-            {
-                // 單一值也用「值清單」方式篩選,Excel 會逐字比對,不會把 SO2、CH4、NH3 這類看起來像儲存格位址或含 %、*、? 的文字當成運算式
-                Xl.Call(rng, "AutoFilter", fld, (object)new object[] { kv.Value.Substring(1) }, 7);
-            }
-            else Xl.Call(rng, "AutoFilter", fld, kv.Value);
-        }
-    }
+    void ApplyExcelFilter(SheetData sd, List<KeyValuePair<int, string>> crit) { }       // 篩選只在程式裡計算,不動 Excel
 
     // ===== VMBStick (決定要填在哪一列):可手動打字篩選 =====
     const int StickMaxShow = 300;
@@ -7287,7 +7194,6 @@ class MainForm : Form
         if (parsed && ParsePos(posText, out pn, out pl) && CodeDist(c.Code, pn, pl, true, out dd, out sg)) c.Dist = dd;
 
         pool.Insert(0, c);
-        lastWs = sd.Ws;
         lastStickCol = cStick > 0 ? cStick : cCode;
         SelectStick(c);
         UpdatePipePreview();
@@ -7403,7 +7309,7 @@ class MainForm : Form
                 hasArea ? sd.Cell(r, cArea) : "", hasGas ? sd.Cell(r, cGas) : "" });
         }
         avail = newAvail;
-        lastWs = sd.Ws; lastStickCol = cStick > 0 ? cStick : cCode;
+        lastStickCol = cStick > 0 ? cStick : cCode;
         GroupRows(sd, rows, cCode, hasSup, cSupply);
         SetPool(rows);
 
@@ -7505,7 +7411,7 @@ class MainForm : Form
             g.Sticks.Add(c); c.Grp = g;
         }
         foreach (Group g in glist) g.Sticks.Sort(Group.CmpStick);
-        lastWs = sd.Ws; lastStickCol = cStick > 0 ? cStick : cCode;
+        lastStickCol = cStick > 0 ? cStick : cCode;
         int matched = rows.Count;
         int noPos = 0; string firstNoPos = "";
         foreach (Cand r0 in rows) if (r0.NoPos) { noPos++; if (firstNoPos.Length == 0) firstNoPos = r0.Code; }
@@ -7566,78 +7472,113 @@ class MainForm : Form
         if (select && lbCand.Items.Count > 0) lbCand.SelectedIndex = 0;
     }
 
-    void GoToStick(Cand c)
-    {
-        if (lastWs == null) return;
-        Xl.Call(lastWs, "Activate");
-        object cell = Xl.Get(Xl.Get(lastWs, "Cells"), "Item", c.Row, lastStickCol);
-        Xl.Call(Xl.App(), "Goto", cell, true);
-    }
+    void GoToStick(Cand c) { }      // 不連 Excel,不跳到儲存格
 
-    // 篩選後的 Book (標題列 ~ 最後一列,GAS TYPE ~ Supply Date) 輸出成圖片,存在 Book 同資料夾並複製到剪貼簿
+    // Book 裡符合的列 (標題列 ~ 資料列,GAS TYPE ~ Supply Date) 畫成圖片,存在 Book 同資料夾並複製到剪貼簿 (程式自己畫表格,不用 Excel)
     void ExportBookPicture(string kind)
     {
-        if (OfflineBlocked()) return;
         SheetData sd = SheetData.Load(null);
         string name;
-        if (kind == "supply") name = "已供氣_" + DateTime.Today.ToString("yyyyMMdd") + ".png";
+        HashSet<string> tools = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        if (kind == "supply")
+        {
+            name = "已供氣_" + DateTime.Today.ToString("yyyyMMdd") + ".png";
+            if (supplyFile != null) foreach (SupRow sr in supplyFile.Rows) if (sr.Tool.Trim().Length > 0) tools.Add(sr.Tool.Trim());
+            if (tools.Count == 0) { SetStatus(false, "請先拖入已供氣機台 xlsx。"); return; }
+        }
         else
         {
             List<string> qt = SplitTerms(tbToolQ.Text ?? "", false);
-            string t = Regex.Replace(qt.Count > 0 ? qt[0] : (fb[1].Text ?? ""), @"[\\/:*?""<>|\s]", "");
-            if (t.Length == 0) { SetStatus(false, "請先在篩選欄填入機台碼 (檔名用「機台碼_book.png」)。"); return; }
+            string t0 = qt.Count > 0 ? qt[0] : (fb[1].Text ?? "");
+            string t = Regex.Replace(t0, @"[\\/:*?""<>|\s]", "");
+            if (t.Length == 0) { SetStatus(false, "請先填入機台碼 (檔名用「機台碼_book.png」)。"); return; }
             name = t + "_book.png";
+            tools.Add(t0.Trim());
         }
         int c1, c2;
         if (!sd.Find("GAS TYPE", out c1)) c1 = sd.C0;
         if (!sd.Find("Supply Date", out c2)) c2 = sd.LastCol;
         if (c2 < c1) { int tmp = c1; c1 = c2; c2 = tmp; }
+        int cTool = sd.Need("Source /Tool Code");
         if (sd.LastRow <= sd.HR) { SetStatus(false, "標題列下方沒有資料。"); return; }
-        string dir = "";
-        try { dir = Convert.ToString(Xl.Get(Xl.Get(Xl.App(), "ActiveWorkbook"), "Path")); } catch (Exception) { }
-        if (dir.Length == 0 || !System.IO.Directory.Exists(dir)) { dir = bookFile != null && bookFile.Path.Length > 0 ? System.IO.Path.GetDirectoryName(bookFile.Path) : ""; }
+        List<int> rows = new List<int>();
+        for (int r = sd.HR + 1; r <= sd.LastRow; r++) if (tools.Contains(sd.Cell(r, cTool).Trim())) rows.Add(r);
+        if (rows.Count == 0) { SetStatus(false, "Book 裡找不到這台機台的列 (Source /Tool Code)。"); return; }
+        string dir = bookFile != null && bookFile.Path.Length > 0 ? System.IO.Path.GetDirectoryName(bookFile.Path) : "";
         if (dir.Length == 0 || !System.IO.Directory.Exists(dir)) dir = Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory);
         string path = System.IO.Path.Combine(dir, name);
-        object ws = sd.Ws;
-        object rng = Xl.Get(ws, "Range", XlCol(c1) + sd.TopHR + ":" + XlCol(c2) + sd.LastRow);
-        double w = Convert.ToDouble(Xl.Get(rng, "Width")), h = Convert.ToDouble(Xl.Get(rng, "Height"));
-        if (System.IO.File.Exists(path)) System.IO.File.Delete(path);
-        string firstErr = "";
-        // 方法一:依畫面所見複製成點陣圖 (隱藏的列不會出現),再從剪貼簿存成 PNG
-        try
+        using (Bitmap bmp = RenderBookRows(sd, c1, c2, rows))
         {
-            Xl.Method(rng, "CopyPicture", 1, 2);
-            Image im = null;
-            for (int i = 0; i < 15 && im == null; i++) { try { im = Clipboard.GetImage(); } catch (Exception) { } if (im == null) { System.Threading.Thread.Sleep(150); Application.DoEvents(); } }
-            if (im != null) { using (im) im.Save(path, System.Drawing.Imaging.ImageFormat.Png); }
+            try { bmp.Save(path, System.Drawing.Imaging.ImageFormat.Png); }
+            catch (Exception ex) { SetStatus(false, "存圖失敗:" + ex.Message); return; }
+            bool clip = true; try { Clipboard.SetImage(bmp); } catch (Exception) { clip = false; }
+            SetStatus(true, "已輸出圖片 (" + rows.Count + " 列):" + path + (clip ? ",並複製到剪貼簿。" : "。(剪貼簿複製失敗)"));
         }
-        catch (Exception ex) { firstErr = Xl.Msg(ex); }
-        // 方法二:貼到暫時的圖表再匯出
-        if (!System.IO.File.Exists(path) || ImageIsBlank(path))
-        {
-            try
+    }
+
+    // 把標題列與指定的列畫成表格圖
+    static Bitmap RenderBookRows(SheetData sd, int c1, int c2, List<int> rows)
+    {
+        int nc = c2 - c1 + 1;
+        List<int> hdr = new List<int>();
+        for (int r = sd.TopHR; r <= sd.HR; r++) hdr.Add(r);
+        List<int> all = new List<int>(hdr); all.AddRange(rows);
+        string[,] tx = new string[all.Count, nc];
+        for (int i = 0; i < all.Count; i++)
+            for (int j = 0; j < nc; j++)
             {
-                try { System.IO.File.Delete(path); } catch (Exception) { }
-                Xl.Method(rng, "CopyPicture", 1, -4147);
-                object cos; try { cos = Xl.Get(ws, "ChartObjects"); } catch (Exception) { cos = Xl.Method(ws, "ChartObjects"); }
-                object co = Xl.Method(cos, "Add", 0.0, 0.0, w + 2, h + 2);
-                try
+                int col = c1 + j, row = all[i];
+                object v = sd.V[row - sd.R0, col - sd.C0];
+                string t = SheetData.Txt(v);
+                if (i >= hdr.Count && v is double)
                 {
-                    try { Xl.Method(co, "Activate"); } catch (Exception) { }
-                    object ch = Xl.Get(co, "Chart");
-                    try { Xl.Set(Xl.Get(Xl.Get(Xl.Get(ch, "ChartArea"), "Format"), "Line"), "Visible", 0); } catch (Exception) { }
-                    Xl.Method(ch, "Paste");
-                    Xl.Method(ch, "Export", path, "PNG");
+                    string h = SheetData.Txt(sd.V[sd.HR - sd.R0, col - sd.C0]);
+                    double d = (double)v;
+                    if (h.IndexOf("date", StringComparison.OrdinalIgnoreCase) >= 0 && d > 30000 && d < 80000) t = new DateTime(1899, 12, 30).AddDays(d).ToString("yyyy/MM/dd");
                 }
-                finally { try { Xl.Method(co, "Delete"); } catch (Exception) { } }
+                tx[i, j] = t.Replace("\r", " ").Replace("\n", " ");
             }
-            catch (Exception ex2) { if (firstErr.Length == 0) firstErr = Xl.Msg(ex2); }
+        using (Font f = new Font("Microsoft JhengHei UI", 9f))
+        using (Font fb2 = new Font("Microsoft JhengHei UI", 9f, FontStyle.Bold))
+        {
+            int[] w = new int[nc]; int rh = 24;
+            using (Bitmap m = new Bitmap(1, 1)) using (Graphics gm = Graphics.FromImage(m))
+                for (int j = 0; j < nc; j++)
+                {
+                    int mx = 40;
+                    for (int i = 0; i < all.Count; i++)
+                    {
+                        if (tx[i, j].Length == 0) continue;
+                        int tw = (int)gm.MeasureString(tx[i, j], i < hdr.Count ? fb2 : f).Width + 14;
+                        if (tw > mx) mx = tw;
+                    }
+                    w[j] = Math.Min(mx, 260);
+                }
+            int W = 1, H = all.Count * rh + 1;
+            foreach (int x in w) W += x;
+            Bitmap bmp = new Bitmap(W, H);
+            using (Graphics g = Graphics.FromImage(bmp))
+            {
+                g.Clear(Color.White);
+                g.TextRenderingHint = System.Drawing.Text.TextRenderingHint.ClearTypeGridFit;
+                int y = 0;
+                for (int i = 0; i < all.Count; i++, y += rh)
+                {
+                    int x = 0;
+                    bool isH = i < hdr.Count;
+                    for (int j = 0; j < nc; j++)
+                    {
+                        Rectangle rc = new Rectangle(x, y, w[j], rh);
+                        if (isH) using (SolidBrush b = new SolidBrush(Color.FromArgb(0xDD, 0xE8, 0xE6))) g.FillRectangle(b, rc);
+                        g.DrawRectangle(Pens.Silver, rc);
+                        TextRenderer.DrawText(g, tx[i, j], isH ? fb2 : f, new Rectangle(x + 3, y, w[j] - 6, rh), Color.Black,
+                            TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis | TextFormatFlags.SingleLine);
+                        x += w[j];
+                    }
+                }
+            }
+            return bmp;
         }
-        try { Xl.Set(Xl.App(), "CutCopyMode", false); } catch (Exception) { }
-        if (System.IO.File.Exists(path) && ImageIsBlank(path)) { SetStatus(false, "輸出的圖片是空白的 (Excel 沒有畫出內容),請把 Excel 視窗保持在前景再試一次。" + (firstErr.Length > 0 ? firstErr : "")); return; }
-        if (!System.IO.File.Exists(path)) { SetStatus(false, "Excel 沒有產生圖片 (範圍可能太大)。" + (firstErr.Length > 0 ? firstErr : "")); return; }
-        bool clip = CopyImageFile(path);
-        SetStatus(true, "已輸出圖片:" + path + (clip ? ",並複製到剪貼簿。" : "。(剪貼簿複製失敗)"));
     }
 
     static string XlCol(int n) { string s = ""; while (n > 0) { int m = (n - 1) % 26; s = (char)('A' + m) + s; n = (n - 1) / 26; } return s; }
@@ -7687,9 +7628,9 @@ class MainForm : Form
 
     void ClearFilter()
     {
-        if (OfflineBook.Active) { SetStatus(true, "離線模式:程式裡的篩選會在下次篩選時重算,沒有動 Excel。"); return; }
-        object ws = Xl.Get(Xl.App(), "ActiveSheet");
-        if (Convert.ToBoolean(Xl.Get(ws, "FilterMode"))) Xl.Call(ws, "ShowAllData");
+        try { ReloadLists(); } catch (Exception) { }
+        ResetStage1();
+        SetPool(new List<Cand>());
         SetStatus(true, "已清除篩選條件。");
     }
 
@@ -7698,7 +7639,6 @@ class MainForm : Form
     // 檢查 Area:VMB Scada Status 要跟 VMB Area 的區域一致 (例:Area「A1 L20 P2」→ Scada Status 應為 A1)
     void CheckArea()
     {
-        if (OfflineBlocked()) return;
         SheetData sd = SheetData.Load(null);
         if (sd.LastRow <= sd.HR) { SetStatus(false, "標題列下方沒有資料。"); return; }
         int cScada, cArea;
@@ -7737,8 +7677,8 @@ class MainForm : Form
         if (MessageBox.Show(this, msg.ToString(), "確認檢查 Area", MessageBoxButtons.YesNo, MessageBoxIcon.Warning) != DialogResult.Yes)
         { SetStatus(false, "已取消。"); return; }
 
-        object cells = Xl.Get(sd.Ws, "Cells");
-        for (int i = 0; i < rows.Count; i++) Xl.Set(Xl.Get(cells, "Item", rows[i], cScada), "Value2", fixes[i]);
+        for (int i = 0; i < rows.Count; i++) WriteText(rows[i], cScada, fixes[i]);
+        if (CommitBook().Length > 0) return;
         try { ReloadLists(); } catch (Exception) { }
         ResetStage1();
         SetStatus(true, "已修正 " + rows.Count + " 列的 VMB Scada Status。請重新按 3 篩選。");
@@ -7748,7 +7688,6 @@ class MainForm : Form
     // 代表機台已被移除,把自動填寫的欄位清空,Supply Status 改回「空」
     void CheckRemoved()
     {
-        if (OfflineBlocked()) return;
         SheetData sd = SheetData.Load(null);
         if (sd.LastRow <= sd.HR) { SetStatus(false, "標題列下方沒有資料。"); return; }
         int cTool = sd.Need("Source /Tool Code");
@@ -7798,44 +7737,28 @@ class MainForm : Form
         if (MessageBox.Show(this, msg.ToString(), "確認清除已移除機台", MessageBoxButtons.YesNo, MessageBoxIcon.Warning) != DialogResult.Yes)
         { SetStatus(false, "已取消。"); return; }
 
-        object cells = Xl.Get(sd.Ws, "Cells");
         foreach (int r in rows)
         {
-            foreach (int c in clearCols) Xl.Method(Xl.Get(cells, "Item", r, c), "ClearContents");
-            Xl.Set(Xl.Get(cells, "Item", r, cSup), "Value2", EmptySupply);
+            foreach (int c in clearCols) BookDoc.Clear(r, c);
+            BookDoc.Set(r, cSup, EmptySupply);
         }
+        if (CommitBook().Length > 0) return;
         SetPool(new List<Cand>());
         ResetStage1();
         SetStatus(true, "已清除 " + rows.Count + " 列已移除機台的填寫內容,Supply Status 改回「" + EmptySupply + "」。請重新按 3 篩選。");
     }
 
-    // 清除填寫:把 Excel 目前選取的列 (可多列) 的「自動填寫」欄位清空,Supply Status 改回「空」
+    // 清除填寫:把目前選到的點位那一列的「自動填寫」欄位清空,Supply Status 改回「空」
     void ClearFill()
     {
-        if (OfflineBlocked()) return;
         SheetData sd = SheetData.Load(null);
-        int r1, r2;
-        try
-        {
-            object sel = Xl.Get(sd.App, "Selection");
-            if (Xl.Int(Xl.Get(Xl.Get(sel, "Areas"), "Count")) > 1) { SetStatus(false, "請選取單一連續範圍。"); return; }
-            r1 = Xl.Int(Xl.Get(sel, "Row"));
-            r2 = r1 + Xl.Int(Xl.Get(Xl.Get(sel, "Rows"), "Count")) - 1;
-        }
-        catch (Exception) { SetStatus(false, "請先在 Excel 選取要清除的那一列 (可多列)。"); return; }
-        if (r1 <= sd.HR) r1 = sd.HR + 1;
-        if (r2 > sd.LastRow) r2 = sd.LastRow;
-        if (r1 > r2) { SetStatus(false, "選取的儲存格不在資料列內,請先在 Excel 選取要清除的那一列。"); return; }
-        if (r2 - r1 + 1 > 200) { SetStatus(false, "一次最多清除 200 列,請縮小選取範圍。"); return; }
-
-        object cells = Xl.Get(sd.Ws, "Cells");
+        // 清除目前選到的點位那一列 (清單選的 VMBStick)
+        Cand cur = CurrentStick();
+        if (cur == null) { SetStatus(false, "請先在上方選擇要清除的 VMBStick (或在清單點選那一列)。"); return; }
+        int r1 = cur.Row, r2 = cur.Row;
+        if (r1 <= sd.HR || r2 > sd.LastRow) { SetStatus(false, "資料列已變動,請重新篩選。"); return; }
         List<int> rows = new List<int>();
-        for (int r = r1; r <= r2; r++)
-        {
-            object rowRange = Xl.Get(Xl.Get(cells, "Item", r, 1), "EntireRow");
-            if (!Convert.ToBoolean(Xl.Get(rowRange, "Hidden"))) rows.Add(r);      // 被篩選隱藏的列不處理
-        }
-        if (rows.Count == 0) { SetStatus(false, "選取範圍內沒有可清除的列 (被篩選隱藏的列不會處理)。"); return; }
+        rows.Add(r1);
 
         // 要清除的欄位 = 「自動填寫」會填的欄位 + 管線長度欄
         List<int> clearCols = new List<int>();
@@ -7874,9 +7797,10 @@ class MainForm : Form
 
         foreach (int r in rows)
         {
-            foreach (int c in clearCols) Xl.Method(Xl.Get(cells, "Item", r, c), "ClearContents");
-            Xl.Set(Xl.Get(cells, "Item", r, cSup), "Value2", EmptySupply);
+            foreach (int c in clearCols) BookDoc.Clear(r, c);
+            BookDoc.Set(r, cSup, EmptySupply);
         }
+        if (CommitBook().Length > 0) return;
 
         // 狀態已改變:清掉舊的篩選結果,要求重新篩選
         SetPool(new List<Cand>());
@@ -7894,15 +7818,17 @@ class MainForm : Form
         catch (Exception) { return null; }
     }
 
-    static void WriteText(object cells, int row, int col, string v)
+    static void WriteText(int row, int col, string v) { BookDoc.Set(row, col, v); }
+    // 把暫存的修改一次寫進 Book 檔;失敗回傳錯誤訊息 (空字串 = 成功)
+    string CommitBook()
     {
-        string w = Regex.IsMatch(v, @"^\d+/\d+$") ? "'" + v : v;   // 避免 6/7 被轉成日期
-        Xl.Set(Xl.Get(cells, "Item", row, col), "Value2", w);
+        string err = BookDoc.Commit(OfflineBook.Path, OfflineBook.Sheet);
+        if (err.Length > 0) { BookDoc.Discard(); SetStatus(false, err); }
+        return err;
     }
 
     void ApplyFill()
     {
-        if (OfflineBlocked()) return;
         Cand c = CurrentStick();
         if (c == null && cbStick.Text.Trim().Length > 0 && TryResolveTyped()) c = CurrentStick();
         if (c == null)
@@ -7996,7 +7922,7 @@ class MainForm : Form
         if (tee) any = true;
         if (!any) { SetStatus(false, "請至少輸入一個欄位的內容。"); return; }
 
-        SheetData sd = SheetData.Load(lastWs);
+        SheetData sd = SheetData.Load(null);
         int row = c.Row;
         if (row <= sd.HR || row > sd.LastRow || sd.Cell(row, sd.FindStick()) != c.Stick || sd.Cell(row, sd.Need("VMB Code")) != c.Code)
         { SetStatus(false, "資料列已變動,請重新篩選後再填寫。"); return; }
@@ -8039,176 +7965,18 @@ class MainForm : Form
         string target = c.Stick.Length > 0 ? "VMBStick「" + c.Stick + "」" : "氣源點「" + c.Code + "」";
         if (tee)
         {
-            bool ok = InsertTee(sd, row, teeN, items, cols, chambers, TeeSourceChamber);
-            if (ok) AdvanceChamber(teeN);
-            if (ok)
-                SetStatus(true, "已開Tee:複製第 " + row + " 列資料插入第 " + (row + 1) + "~" + (row + teeN) + " 列,並填入自動填寫內容與各自的 Tool Chamber;第 " + row + " 列也已填入自動填寫內容,Tool Chamber 為「" + TeeSourceChamber + "」"
-                    + (teeNote.Length > 0 ? "(" + teeNote + ")" : ",VMBStick 依序為 1~" + teeN) + "。列號已變動,請重新按 3 篩選。");
-            else
-                SetStatus(false, (teeErr.Length > 0 ? teeErr : "複製內容失敗")
-                    + "。請檢查第 " + (row + 1) + " 列附近;列號可能已變動,請重新按 3 篩選。");
+            MessageBox.Show(this, "開Tee 需要在 Book 中間插入列。\nBook 有公式、合併儲存格與備註,直接改檔很容易弄壞,所以這個程式不處理。\n\n請在 Excel 手動插入 " + teeN + " 列並複製資料,\n其他欄位仍可用「寫入」填入。",
+                "開Tee 不支援", MessageBoxButtons.OK, MessageBoxIcon.Information);
+            SetStatus(false, "開Tee 需要插入列,程式不處理 (請在 Excel 手動插入)。");
             return;
         }
 
-        object cells = Xl.Get(sd.Ws, "Cells");
-        for (int i = 0; i < items.Count; i++) WriteText(cells, row, cols[i], items[i][1]);
+        for (int i = 0; i < items.Count; i++) WriteText(row, cols[i], items[i][1]);
+        if (CommitBook().Length > 0) return;
         SetStatus(true, "已寫入 " + target + " (第 " + row + " 列),共 " + items.Count + " 個欄位。");
         string before = fb[2].Text;
         AdvanceChamber();
         if (fb[2].Text != before) SetStatus(true, "已寫入 " + target + " (第 " + row + " 列),共 " + items.Count + " 個欄位。Tool Chamber 已換成下一個 TPOC:" + fb[2].Text + "。");
-    }
-
-    // 某一列前面幾欄的內容 (用來確認插入列之後,原有資料有被往下推)
-    static string RowSig(object cells, int row, int lastCol)
-    {
-        StringBuilder sb = new StringBuilder();
-        for (int c = 1; c <= Math.Min(lastCol, 8); c++)
-            sb.Append(SheetData.Txt(Xl.Get(Xl.Get(cells, "Item", row, c), "Value2"))).Append('|');
-        return sb.ToString();
-    }
-
-    // 指定的列範圍是否整片空白
-    static bool RowsBlank(SheetData sd, object cells, int r1, int r2, int lastCol)
-    {
-        object rg = Xl.Call(sd.Ws, "Range", Xl.Get(cells, "Item", r1, 1), Xl.Get(cells, "Item", r2, lastCol));
-        object val = Xl.Get(rg, "Value2");
-        Array arr = val as Array;
-        if (arr == null) return SheetData.Txt(val).Length == 0;
-        int l0 = arr.GetLowerBound(0), l1 = arr.GetLowerBound(1);
-        for (int i = 0; i < arr.GetLength(0); i++)
-            for (int j = 0; j < arr.GetLength(1); j++)
-                if (SheetData.Txt(arr.GetValue(l0 + i, l1 + j)).Length > 0) return false;
-        return true;
-    }
-
-    // 開Tee:在選中列下方插入 n 列。
-    //  1) 複製選中列的資料 (不含「自動填寫」會填的欄位),貼到這 n 列
-    //  2) 「自動填寫」的內容填入這 n 列
-    //  3) 這 n 列的 VMBStick 依序填 1、2、3…
-    // 全程逐格處理 (不使用剪貼簿),最後逐欄讀回驗證。
-    bool InsertTee(SheetData sd, int row, int n, List<string[]> items, int[] itemCols, string[] chambers, string srcChamber)
-    {
-        teeErr = ""; teeNote = "";
-        object cells = Xl.Get(sd.Ws, "Cells");
-        int lastCol = sd.LastCol;
-
-        // 「自動填寫」會填的欄位:不複製來源列的內容
-        HashSet<int> skip = new HashSet<int>();
-        int cc;
-        foreach (string h in FillHeaders) if (sd.Find(h, out cc)) skip.Add(cc);
-        if (sd.Find("Supply Status", out cc)) skip.Add(cc);
-        foreach (int pc in sd.PipeCols) skip.Add(pc);
-        foreach (int ic in itemCols) skip.Add(ic);
-        int stickCol = sd.FindStick();
-        int chamberCol = sd.Need("Tool Chamber");
-        skip.Add(chamberCol);
-        if (stickCol <= 0) teeNote = "這個工作表沒有 VMBStick 欄,未填序號";
-
-        // 1) 讀取來源列
-        bool[] isF = new bool[lastCol + 1];
-        object[] srcV = new object[lastCol + 1];
-        string[] srcTxt = new string[lastCol + 1];
-        for (int col = 1; col <= lastCol; col++)
-        {
-            if (skip.Contains(col)) continue;
-            object sc = Xl.Get(cells, "Item", row, col);
-            isF[col] = Convert.ToBoolean(Xl.Get(sc, "HasFormula"));
-            srcV[col] = isF[col] ? Xl.Get(sc, "FormulaR1C1") : Xl.Get(sc, "Value2");
-            srcTxt[col] = SheetData.Txt(Xl.Get(sc, "Value2"));
-        }
-
-        // VMBStick 原本已有數值就沿用 (複製過來即可),只有空白時才依序填 1、2、3…
-        bool numberSticks = stickCol > 0 && srcTxt[stickCol].Length == 0;
-        if (stickCol > 0 && !numberSticks) teeNote = "VMBStick 原本已有數值,沿用不改";
-
-        // 2) 插入 n 列空白列 (格式沿用上一列,也就是來源列)。
-        //    篩選狀態下一次插入多列,只會插入「看得見」的列數,所以改成一次插一列,
-        //    而且一定要確認「原有的下一列確實被往下推」且「新列是空白」才會寫入,避免覆蓋原有資料。
-        string sig = RowSig(cells, row + 1, lastCol);
-        for (int k = 0; k < n; k++)
-            Xl.Method(Xl.Get(Xl.Get(cells, "Item", row + 1, 1), "EntireRow"), "Insert");
-        if (RowSig(cells, row + n + 1, lastCol) != sig || !RowsBlank(sd, cells, row + 1, row + n, lastCol))
-        {
-            teeErr = "插入列的結果不正確 (原有資料沒有被往下推,或新列不是空白),為避免覆蓋原有資料,已停止,沒有寫入任何內容";
-            SetPool(new List<Cand>());
-            ResetStage1();
-            updKey = "";
-            return false;
-        }
-
-        // 3) 逐列逐格:複製資料 -> 填 VMBStick 序號 -> 填自動填寫的內容
-        for (int i = 1; i <= n; i++)
-        {
-            for (int col = 1; col <= lastCol; col++)
-            {
-                if (skip.Contains(col)) continue;
-                object v = srcV[col];
-                string vs = v as string;
-                if (v == null || v is DBNull || (vs != null && vs.Length == 0)) continue;     // 新列本來就是空白
-                object dc = Xl.Get(cells, "Item", row + i, col);
-                if (isF[col]) Xl.Set(dc, "FormulaR1C1", v);
-                else
-                {
-                    if (vs != null && Regex.IsMatch(vs, @"^[\d\s/.:\-]+$")) v = "'" + vs;   // 避免文字被轉成日期或數字
-                    Xl.Set(dc, "Value2", v);
-                }
-            }
-            if (numberSticks) Xl.Set(Xl.Get(cells, "Item", row + i, stickCol), "Value2", (double)i);
-            for (int k = 0; k < items.Count; k++) WriteText(cells, row + i, itemCols[k], items[k][1]);
-            WriteText(cells, row + i, chamberCol, chambers[i - 1]);      // 各 Tee 自己的 Tool Chamber
-        }
-        for (int k = 0; k < items.Count; k++) WriteText(cells, row, itemCols[k], items[k][1]);   // 選中列也填入自動填寫的內容
-        WriteText(cells, row, chamberCol, srcChamber);                    // 選中列的 Tool Chamber 固定填 V.P
-
-        // 4) 逐欄讀回驗證 (公式欄位的結果可能因列而異,不比對)
-        List<int> bad = new List<int>();
-        for (int col = 1; col <= lastCol; col++)
-        {
-            if (skip.Contains(col) || isF[col] || (numberSticks && col == stickCol)) continue;
-            for (int i = 1; i <= n; i++)
-            {
-                string t = SheetData.Txt(Xl.Get(Xl.Get(cells, "Item", row + i, col), "Value2"));
-                if (t != srcTxt[col]) { bad.Add(col); break; }
-            }
-        }
-        if (numberSticks)
-        {
-            for (int i = 1; i <= n; i++)
-            {
-                string t = SheetData.Txt(Xl.Get(Xl.Get(cells, "Item", row + i, stickCol), "Value2"));
-                if (t != i.ToString(CultureInfo.InvariantCulture)) { bad.Add(stickCol); break; }
-            }
-        }
-        bool ok = bad.Count == 0;
-        if (!ok)
-        {
-            StringBuilder sb = new StringBuilder();
-            sb.Append("已插入 ").Append(n).Append(" 列,但有 ").Append(bad.Count).Append(" 欄內容與預期不一致:");
-            for (int k = 0; k < Math.Min(5, bad.Count); k++)
-            {
-                int col = bad[k];
-                string h = (col >= sd.C0 && col <= sd.LastCol) ? SheetData.Txt(sd.V[sd.HR - sd.R0, col - sd.C0]) : "";
-                if (k > 0) sb.Append("、");
-                sb.Append("第 ").Append(col).Append(" 欄");
-                if (h.Length > 0) sb.Append("「").Append(h.Replace("\n", " ")).Append("」");
-            }
-            if (bad.Count > 5) sb.Append(" 等");
-            try
-            {
-                int lo = Xl.Int(Xl.Get(Xl.Get(sd.Ws, "ListObjects"), "Count"));
-                bool prot = Convert.ToBoolean(Xl.Get(sd.Ws, "ProtectContents"));
-                if (lo > 0) sb.Append(";工作表含 ").Append(lo).Append(" 個 Excel 表格");
-                if (prot) sb.Append(";工作表有保護");
-            }
-            catch { }
-            teeErr = sb.ToString();
-        }
-
-        // 列號已位移:清掉舊的篩選結果,要求重新篩選
-        SetPool(new List<Cand>());
-        ResetStage1();
-        updKey = "";
-        return ok;
     }
 
     // ---- 自動更新 (開啟時背景檢查 GitHub 上的 version.txt;有新版先詢問,同意才下載並重開) ----
@@ -8319,8 +8087,6 @@ class MainForm : Form
         }
     }
 
-    [DllImport("user32.dll")] static extern bool SetProcessDPIAware();
-
     [STAThread]
     static void Main(string[] args)
     {
@@ -8351,7 +8117,6 @@ class MainForm : Form
                 catch (Exception) { System.Threading.Thread.Sleep(400); }
             }
         }
-        try { SetProcessDPIAware(); } catch (Exception) { }
         try
         {
             using (Graphics g0 = Graphics.FromHwnd(IntPtr.Zero)) Ui.S = Math.Max(1f, g0.DpiX / 96f);
