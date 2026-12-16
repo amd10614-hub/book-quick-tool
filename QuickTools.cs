@@ -11,8 +11,8 @@ using System.Windows.Forms;
 [assembly: AssemblyTitle("SG填表器")]
 [assembly: AssemblyProduct("SG填表器")]
 [assembly: AssemblyDescription("Excel 輔助工具:VMB 點位的篩選、填寫與整理")]
-[assembly: AssemblyVersion("1.21.0.0")]
-[assembly: AssemblyFileVersion("1.21.0.0")]
+[assembly: AssemblyVersion("1.22.0.0")]
+[assembly: AssemblyFileVersion("1.22.0.0")]
 [assembly: AssemblyCompany("SG填表器")]
 [assembly: AssemblyCopyright("SG填表器")]
 [assembly: AssemblyTrademark("")]
@@ -4462,7 +4462,7 @@ class MainForm : Form
     Label lblPipe;
     const string NoChange = "(不變更)";
     const string DefaultSupply = "預排";   // 自動填寫分頁 Supply Status 的預設值
-    const string AppVersion = "A 1.21";     // 版本顯示 (視窗右上角),改版時修改這裡
+    const string AppVersion = "A 1.22";     // 版本顯示 (視窗右上角),改版時修改這裡
     TextBox tbToolQ, tbSupDate, tbSupTools;
     PdfDrawing pdf;                 // 匯入的單線圖
     List<string> pdfGases;          // 單線圖上的氣體 (GAS Name 只能選這些;null = 不限制)
@@ -4569,13 +4569,9 @@ class MainForm : Form
         Controls.Add(lblVer);
         lblVer.BringToFront();
         lblVer.Cursor = Cursors.Hand;
-        lblVer.Click += delegate { StartUpdateCheck(true); };       // 點版本號 = 立即檢查更新
-        Shown += delegate { StartUpdateCheck(false); };             // 開啟後背景檢查一次 (失敗不打擾)
+        lblVer.Click += delegate { StartUpdateCheck(true); };       // 點版本號 = 顯示最新版下載位置
         updTip = new ToolTip();
-        updTip.SetToolTip(lblVer, "點一下立即檢查更新");
-        updTimer = new Timer { Interval = 30000 };                  // 30 秒後再檢查一次 (開機時網路可能還沒好),之後每 20 分鐘一次
-        updTimer.Tick += delegate { updTimer.Interval = 20 * 60 * 1000; StartUpdateCheck(false); };
-        updTimer.Start();
+        updTip.SetToolTip(lblVer, "點一下查看最新版下載位置");
 
         status = new StatusBanner { Location = new Point(8, 796), Size = new Size(1044, 66), ForeColor = Color.DimGray, Anchor = AnchorStyles.Bottom | AnchorStyles.Left | AnchorStyles.Right };
         status.Text = "請把 Book xlsx 拖進視窗開始 (直接讀檔,不需要開 Excel)。";
@@ -8382,144 +8378,21 @@ class MainForm : Form
         if (fb[2].Text != before) SetStatus(true, "已寫入 " + target + " (第 " + row + " 列),共 " + items.Count + " 個欄位。Tool Chamber 已換成下一個 TPOC:" + fb[2].Text + "。");
     }
 
-    // ---- 自動更新 (開啟時背景檢查 GitHub 上的 version.txt;有新版先詢問,同意才下載並重開) ----
-    const string UpdBase = "https://raw.githubusercontent.com/amd10614-hub/book-quick-tool/main/";
-    bool updBusy;
+    // ---- 更新:不連網路、不自己下載或取代程式 (避免被防毒判成下載器);點版本號只顯示下載位置 ----
+    const string ReleasePage = "https://github.com/amd10614-hub/book-quick-tool/tree/main/releases/A";
     ToolTip updTip;
-    Timer updTimer;
-    string updDeclined = "";
 
     void StartUpdateCheck(bool manual)
     {
-        if (updBusy) return;
-        updBusy = true;
-        System.Threading.ThreadPool.QueueUserWorkItem(delegate
-        {
-            string ver = null, file = null, err = null;
-            try
-            {
-                System.Net.ServicePointManager.SecurityProtocol = (System.Net.SecurityProtocolType)3072 | System.Net.SecurityProtocolType.Tls;
-                using (System.Net.WebClient wc = new System.Net.WebClient())
-                {
-                    wc.Encoding = Encoding.UTF8;
-                    wc.CachePolicy = new System.Net.Cache.RequestCachePolicy(System.Net.Cache.RequestCacheLevel.BypassCache);
-                    wc.Headers[System.Net.HttpRequestHeader.CacheControl] = "no-cache";
-                    string t = wc.DownloadString(UpdBase + "versionA.txt?t=" + DateTime.UtcNow.Ticks);
-                    string[] ln = t.Replace("\r", "").Split(new char[] { '\n' });
-                    ver = ln[0].Trim();
-                    file = ln.Length > 1 ? ln[1].Trim() : "";
-                }
-            }
-            catch (Exception ex) { err = ex.Message; }
-            try { BeginInvoke(new MethodInvoker(delegate { OnUpdateInfo(manual, ver, file, err); })); }
-            catch (Exception) { updBusy = false; }
-        });
-    }
-
-    void OnUpdateInfo(bool manual, string ver, string file, string err)
-    {
-        updBusy = false;
-        string when = DateTime.Now.ToString("HH:mm:ss");
-        if (err != null || string.IsNullOrEmpty(ver) || string.IsNullOrEmpty(file))
-        {
-            updTip.SetToolTip(lblVer, "上次檢查 " + when + " 失敗:" + (err ?? "版本檔內容不正確") + "\n點一下重新檢查");
-            if (manual) MessageBox.Show(this, "無法檢查更新(請確認電腦可連到網路)。\n" + (err ?? "版本檔內容不正確"), "檢查更新", MessageBoxButtons.OK, MessageBoxIcon.Information);
-            return;
-        }
-        Version cur, nw;
-        try { cur = new Version(AppVersion.Replace("A ", "").Trim()); nw = new Version(ver); }
-        catch (Exception) { return; }
-        if (nw <= cur)
-        {
-            lblVer.Text = AppVersion; lblVer.ForeColor = Ui.Muted;
-            updTip.SetToolTip(lblVer, "上次檢查 " + when + ":已是最新版\n點一下重新檢查");
-            if (manual) MessageBox.Show(this, "目前已是最新版 (" + AppVersion + ")。", "檢查更新", MessageBoxButtons.OK, MessageBoxIcon.Information);
-            return;
-        }
-        lblVer.Text = "\u2191 " + ver; lblVer.ForeColor = Ui.Err;                 // 版本號位置顯示有新版
-        updTip.SetToolTip(lblVer, "有新版 " + ver + ",點一下更新");
-        if (!manual && updDeclined == ver) return;                                  // 選過「否」的版本,不再自動跳視窗
-        if (MessageBox.Show(this, "有新版 " + ver + " (目前 " + AppVersion.Replace("A ", "") + ")。\n\n要現在更新嗎?\n會下載新版 exe 放在同一個資料夾,舊版會自動刪除,程式會自動重開。",
-            "SG填表器 更新", MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes) { updDeclined = ver; return; }
-        DoUpdate(ver, file);
-    }
-
-    void DoUpdate(string ver, string file)
-    {
-        try
-        {
-            string self = Application.ExecutablePath;
-            string dir = System.IO.Path.GetDirectoryName(self);
-            string name = System.IO.Path.GetFileName(file);                       // 只取檔名,避免路徑
-            if (!name.EndsWith(".exe", StringComparison.OrdinalIgnoreCase)) throw new Exception("版本檔格式不正確");
-            string final = System.IO.Path.Combine(dir, name);                           // 檔名用版本檔指定的 (不帶版本)
-            bool swap = string.Equals(final, self, StringComparison.OrdinalIgnoreCase);
-            string target = swap ? System.IO.Path.Combine(dir, "SG填表器.new.exe") : final;
-            string tmp = target + ".download";
-            Cursor = Cursors.WaitCursor;
-            byte[] data;
-            System.Net.ServicePointManager.SecurityProtocol = (System.Net.SecurityProtocolType)3072 | System.Net.SecurityProtocolType.Tls;
-            using (System.Net.WebClient wc = new System.Net.WebClient())
-                data = wc.DownloadData(UpdBase + "releases/A/" + Uri.EscapeDataString(file) + "?t=" + DateTime.UtcNow.Ticks);
-            Cursor = Cursors.Default;
-            if (data.Length < 100000 || data[0] != 0x4D || data[1] != 0x5A) throw new Exception("下載的檔案不完整");
-            System.IO.File.WriteAllBytes(tmp, data);
-            string fv = System.Diagnostics.FileVersionInfo.GetVersionInfo(tmp).FileVersion ?? "";
-            bool verOk = fv.StartsWith(ver + ".", StringComparison.Ordinal) || fv == ver;
-            if (!verOk)      // 數字比對 (2.02 的檔案版本會被寫成 2.2.0.0)
-            {
-                try { Version vf = new Version(fv), vw = new Version(ver); verOk = vf.Major == vw.Major && vf.Minor == vw.Minor; } catch (Exception) { }
-            }
-            if (!verOk)
-            {
-                System.IO.File.Delete(tmp);
-                throw new Exception("下載的版本 (" + fv + ") 與預期的 " + ver + " 不符");
-            }
-            if (System.IO.File.Exists(target)) System.IO.File.Delete(target);
-            System.IO.File.Move(tmp, target);
-            System.Diagnostics.ProcessStartInfo psi = new System.Diagnostics.ProcessStartInfo(target, (swap ? "--swap \"" : "--replace \"") + self + "\"");
-            psi.WorkingDirectory = dir;
-            System.Diagnostics.Process.Start(psi);
-            Application.Exit();
-        }
-        catch (Exception ex)
-        {
-            Cursor = Cursors.Default;
-            MessageBox.Show(this, "更新失敗,目前版本仍可繼續使用。\n" + ex.Message + "\n\n可到 https://github.com/amd10614-hub/book-quick-tool/tree/main/releases/A 手動下載。",
-                "SG填表器 更新", MessageBoxButtons.OK, MessageBoxIcon.Warning);
-        }
+        if (!manual) return;
+        try { Clipboard.SetText(ReleasePage); } catch (Exception) { }
+        MessageBox.Show(this, "目前版本:" + AppVersion + "\n\n最新版請到以下網址下載 SG填表器.exe,直接取代舊檔即可 (網址已複製到剪貼簿):\n" + ReleasePage,
+            "檢查更新", MessageBoxButtons.OK, MessageBoxIcon.Information);
     }
 
     [STAThread]
     static void Main(string[] args)
     {
-        // 同檔名更新:新版 (SG填表器.new.exe) 等舊版結束後蓋過去,再用原檔名重新啟動,並刪掉自己
-        if (args != null && args.Length >= 2 && args[0] == "--swap")
-        {
-            string old0 = args[1]; bool ok = false;
-            for (int i = 0; i < 40 && !ok; i++)
-            {
-                try { System.IO.File.Copy(Application.ExecutablePath, old0, true); ok = true; }
-                catch (Exception) { System.Threading.Thread.Sleep(400); }
-            }
-            if (ok)
-            {
-                System.Diagnostics.ProcessStartInfo p2 = new System.Diagnostics.ProcessStartInfo(old0, "--replace \"" + Application.ExecutablePath + "\"");
-                p2.WorkingDirectory = System.IO.Path.GetDirectoryName(old0);
-                System.Diagnostics.Process.Start(p2);
-                return;
-            }
-        }
-        // 更新後由新版啟動:等舊版結束後把它刪掉
-        if (args != null && args.Length >= 2 && args[0] == "--replace")
-        {
-            string old = args[1];
-            for (int i = 0; i < 25; i++)
-            {
-                try { if (System.IO.File.Exists(old)) System.IO.File.Delete(old); break; }
-                catch (Exception) { System.Threading.Thread.Sleep(400); }
-            }
-        }
         try
         {
             using (Graphics g0 = Graphics.FromHwnd(IntPtr.Zero)) Ui.S = Math.Max(1f, g0.DpiX / 96f);
