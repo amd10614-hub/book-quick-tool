@@ -11,8 +11,8 @@ using System.Windows.Forms;
 [assembly: AssemblyTitle("Quick book")]
 [assembly: AssemblyProduct("Quick book")]
 [assembly: AssemblyDescription("Excel 輔助工具:VMB 點位的篩選、填寫與整理")]
-[assembly: AssemblyVersion("2.47.0.0")]
-[assembly: AssemblyFileVersion("2.47.0.0")]
+[assembly: AssemblyVersion("2.48.0.0")]
+[assembly: AssemblyFileVersion("2.48.0.0")]
 [assembly: AssemblyCompany("Quick book")]
 [assembly: AssemblyCopyright("Quick book")]
 [assembly: AssemblyTrademark("")]
@@ -21,10 +21,49 @@ using System.Windows.Forms;
 static class Xl
 {
     // 連到「已經開啟」的 Excel (使用 .NET 內建的 Marshal.GetActiveObject)
+    public static object Pref;       // 找到 Book 的那個 Excel (同時開了好幾個 Excel 視窗/程序時用)
     public static object App()
     {
+        if (Pref != null) { try { Get(Pref, "Hwnd"); return Pref; } catch (Exception) { Pref = null; } }
         try { return Marshal.GetActiveObject("Excel.Application"); }
         catch (COMException) { throw new Exception("找不到執行中的 Excel,請先開啟 Excel 檔案。"); }
+    }
+
+    [DllImport("user32.dll")] static extern bool EnumWindows(EnumProc cb, IntPtr l);
+    [DllImport("user32.dll")] static extern IntPtr FindWindowEx(IntPtr p, IntPtr after, string cls, string title);
+    [DllImport("user32.dll", CharSet = CharSet.Auto)] static extern int GetClassName(IntPtr h, StringBuilder sb, int n);
+    [DllImport("oleacc.dll")] static extern int AccessibleObjectFromWindow(IntPtr hwnd, uint id, ref Guid riid, [MarshalAs(UnmanagedType.IUnknown)] out object obj);
+    delegate bool EnumProc(IntPtr h, IntPtr l);
+
+    // 列出所有執行中的 Excel (同時開了多個 Excel 程序時,預設只會連到其中一個)
+    public static List<object> AllApps()
+    {
+        List<object> res = new List<object>(); List<int> seen = new List<int>();
+        try { object d = Marshal.GetActiveObject("Excel.Application"); res.Add(d); seen.Add(Int(Get(d, "Hwnd"))); } catch (Exception) { }
+        try
+        {
+            Guid iid = new Guid("00020400-0000-0000-C000-000000000046");
+            EnumWindows(delegate (IntPtr h, IntPtr l)
+            {
+                StringBuilder sb = new StringBuilder(64); GetClassName(h, sb, 64);
+                if (sb.ToString() != "XLMAIN") return true;
+                try
+                {
+                    IntPtr desk = FindWindowEx(h, IntPtr.Zero, "XLDESK", null);
+                    IntPtr w7 = desk == IntPtr.Zero ? IntPtr.Zero : FindWindowEx(desk, IntPtr.Zero, "EXCEL7", null);
+                    object win;
+                    if (w7 != IntPtr.Zero && AccessibleObjectFromWindow(w7, 0xFFFFFFF0u, ref iid, out win) == 0 && win != null)
+                    {
+                        object app = Get(win, "Application"); int hw = Int(Get(app, "Hwnd"));
+                        if (!seen.Contains(hw)) { seen.Add(hw); res.Add(app); }
+                    }
+                }
+                catch (Exception) { }
+                return true;
+            }, IntPtr.Zero);
+        }
+        catch (Exception) { }
+        return res;
     }
 
     public static object Get(object o, string name, params object[] args)
@@ -163,9 +202,11 @@ class SheetData
         catch (Exception ex) { firstEx = ex; }
         try
         {
-            object app = Xl.App(); object wbs = Xl.Get(app, "Workbooks"); int nb = Xl.Int(Xl.Get(wbs, "Count"));
-            for (int i = 1; i <= nb; i++)
+            foreach (object app in Xl.AllApps())
             {
+              object wbs = Xl.Get(app, "Workbooks"); int nb = Xl.Int(Xl.Get(wbs, "Count"));
+              for (int i = 1; i <= nb; i++)
+              {
                 object wb = Xl.Get(wbs, "Item", i); object sheets = Xl.Get(wb, "Worksheets"); int ns = Xl.Int(Xl.Get(sheets, "Count"));
                 for (int j = 1; j <= ns; j++)
                 {
@@ -174,10 +215,11 @@ class SheetData
                     try
                     {
                         SheetData t = LoadFrom(w);
-                        if (t.Find("Source /Tool Code", out c) && t.Find("VMB Code", out c) && t.NR > 20) return t;
+                        if (t.Find("Source /Tool Code", out c) && t.Find("VMB Code", out c) && t.NR > 20) { Xl.Pref = app; return t; }
                     }
                     catch (Exception) { }
                 }
+              }
             }
         }
         catch (Exception) { }
@@ -188,7 +230,7 @@ class SheetData
     static SheetData LoadFrom(object ws)
     {
         SheetData sd = new SheetData();
-        sd.App = Xl.App();
+        sd.App = ws != null ? Xl.Get(ws, "Application") : Xl.App();
         sd.Ws = ws != null ? ws : Xl.Get(sd.App, "ActiveSheet");
         try { sd.BookName = Convert.ToString(Xl.Get(Xl.Get(sd.App, "ActiveWorkbook"), "Name")); } catch (Exception) { }
         object used = Xl.Get(sd.Ws, "UsedRange");
@@ -3980,7 +4022,7 @@ class MainForm : Form
     Label lblPipe;
     const string NoChange = "(不變更)";
     const string DefaultSupply = "預排";   // 自動填寫分頁 Supply Status 的預設值
-    const string AppVersion = "B 2.47";     // 版本顯示 (視窗右上角),改版時修改這裡
+    const string AppVersion = "B 2.48";     // 版本顯示 (視窗右上角),改版時修改這裡
     TextBox tbToolQ, tbSupDate, tbSupTools;
     PdfDrawing pdf;                 // 匯入的單線圖
     List<string> pdfGases;          // 單線圖上的氣體 (GAS Name 只能選這些;null = 不限制)
