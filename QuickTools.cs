@@ -11,8 +11,8 @@ using System.Windows.Forms;
 [assembly: AssemblyTitle("Quick book")]
 [assembly: AssemblyProduct("Quick book")]
 [assembly: AssemblyDescription("Excel 輔助工具:VMB 點位的篩選、填寫與整理")]
-[assembly: AssemblyVersion("1.16.0.0")]
-[assembly: AssemblyFileVersion("1.16.0.0")]
+[assembly: AssemblyVersion("1.17.0.0")]
+[assembly: AssemblyFileVersion("1.17.0.0")]
 [assembly: AssemblyCompany("Quick book")]
 [assembly: AssemblyCopyright("Quick book")]
 [assembly: AssemblyTrademark("")]
@@ -390,13 +390,21 @@ static class BookDoc
         string err = "";
         try
         {
-            if (backedUp != path)
+            // 每次寫入前都另存一份備份:放在 Book 同資料夾的「Quick book 備份」,檔名帶時間,只保留最近 30 份
             {
-                string bak = path + ".bak";
-                if (System.IO.File.Exists(bak)) System.IO.File.SetAttributes(bak, System.IO.FileAttributes.Normal);
+                string bdir = System.IO.Path.Combine(System.IO.Path.GetDirectoryName(path), "Quick book 備份");
+                System.IO.Directory.CreateDirectory(bdir);
+                string stem = System.IO.Path.GetFileNameWithoutExtension(path);
+                string bak = System.IO.Path.Combine(bdir, stem + "_" + DateTime.Now.ToString("yyyyMMdd_HHmmss_fff") + System.IO.Path.GetExtension(path));
                 System.IO.File.Copy(path, bak, true);
                 System.IO.File.SetAttributes(bak, System.IO.FileAttributes.Normal);
-                backedUp = path;
+                try
+                {
+                    string[] old = System.IO.Directory.GetFiles(bdir, stem + "_*" + System.IO.Path.GetExtension(path));
+                    Array.Sort(old, StringComparer.Ordinal);
+                    for (int i = 0; i < old.Length - 30; i++) { System.IO.File.SetAttributes(old[i], System.IO.FileAttributes.Normal); System.IO.File.Delete(old[i]); }
+                }
+                catch (Exception) { }
             }
             Dictionary<string, byte[]> z = SgForm.ReadZip(path);
             string sp = SgForm.SheetPathOf(z, sheet);
@@ -4440,7 +4448,7 @@ class MainForm : Form
     Label lblPipe;
     const string NoChange = "(不變更)";
     const string DefaultSupply = "預排";   // 自動填寫分頁 Supply Status 的預設值
-    const string AppVersion = "A 1.16";     // 版本顯示 (視窗右上角),改版時修改這裡
+    const string AppVersion = "A 1.17";     // 版本顯示 (視窗右上角),改版時修改這裡
     TextBox tbToolQ, tbSupDate, tbSupTools;
     PdfDrawing pdf;                 // 匯入的單線圖
     List<string> pdfGases;          // 單線圖上的氣體 (GAS Name 只能選這些;null = 不限制)
@@ -4755,6 +4763,8 @@ class MainForm : Form
         clear.Click += delegate { Run(ClearFilter); };
         Button reload = new RoundButton { Text = "重新讀取資料", Size = new Size(108, 32), Margin = new Padding(0, 0, 8, 0) };
         reload.Click += delegate { Run(delegate { ReloadLists(); SetStatus(true, "已重新讀取資料。"); }); };
+        Button btnToolFilter = new RoundButton { Text = "篩選機台碼", Size = new Size(100, 32), Margin = new Padding(0, 0, 8, 0) };
+        btnToolFilter.Click += delegate { Run(ShowToolRows); };
         Button copy = new RoundButton { Text = "複製機台碼", Size = new Size(100, 32), Margin = new Padding(0, 0, 8, 0) };
         copy.Click += delegate
         {
@@ -4812,7 +4822,7 @@ class MainForm : Form
             suppressSelect = true;
             lbCand.SelectedIndex = -1;
             int gi = candRanked.IndexOf(c.Grp);
-            if (gi >= 0 && gi / 10 != candPage) ShowCandPage(gi / 10, false);      // 選的閥箱在別頁:翻到那一頁
+            if (gi >= 0 && gi / CandPageSize != candPage) ShowCandPage(gi / CandPageSize, false);      // 選的閥箱在別頁:翻到那一頁
             for (int i = 0; i < lbCand.Items.Count; i++)
                 if (object.ReferenceEquals(lbCand.Items[i], c.Grp)) { lbCand.SelectedIndex = i; break; }
             suppressSelect = false;
@@ -4821,14 +4831,14 @@ class MainForm : Form
         };
         // VMBStick 與 寫入/清除:放在閥箱清單上方
         TableLayoutPanel srow = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 2, RowCount = 1, Margin = new Padding(0) };
-        srow.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100)); srow.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 420));
+        srow.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100)); srow.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 530));
         srow.Controls.Add(Cell("VMBStick (填在哪一列):打字篩選,或輸入 Code-Stick", cbStick, 28), 0, 0);
         FlowLayoutPanel gob = new FlowLayoutPanel { Dock = DockStyle.Fill, Margin = new Padding(0), Padding = new Padding(4, 22, 0, 0) };
         Button go = new RoundButton { Text = "寫入", Size = new Size(70, 32), Margin = new Padding(0, 0, 8, 0) };
         go.Click += delegate { Run(ApplyFill); };
         Button clearBtn = new RoundButton { Text = "清除填寫", Size = new Size(90, 32), Margin = new Padding(0, 0, 8, 0) };
         clearBtn.Click += delegate { Run(ClearFill); };
-        gob.Controls.Add(go); gob.Controls.Add(clearBtn); gob.Controls.Add(copy); gob.Controls.Add(btnOpenBook);
+        gob.Controls.Add(go); gob.Controls.Add(clearBtn); gob.Controls.Add(btnToolFilter); gob.Controls.Add(copy); gob.Controls.Add(btnOpenBook);
         srow.Controls.Add(gob, 1, 0);
 
         for (int i = 0; i < FillHeaders.Length; i++)
@@ -4922,11 +4932,15 @@ class MainForm : Form
         lblCand = new Label { Text = "Book 點位清單 (一個閥箱一行)", Location = new Point(6, 4), AutoSize = true, ForeColor = Ui.Teal, Font = new Font("Microsoft JhengHei UI", 9.5f, FontStyle.Bold) };
         btnCandDown = new RoundButton { Arrow = 2, Text = "", Size = new Size(26, 22), Enabled = false, Anchor = AnchorStyles.Top | AnchorStyles.Right };
         btnCandUp = new RoundButton { Arrow = 1, Text = "", Size = new Size(26, 22), Enabled = false, Anchor = AnchorStyles.Top | AnchorStyles.Right };
-        head.Resize += delegate { btnCandDown.Location = new Point(head.Width - 34, 2); btnCandUp.Location = new Point(head.Width - 64, 2); };
-        btnCandUp.Click += delegate { ShowCandPage(candPage - 1); };
-        btnCandDown.Click += delegate { ShowCandPage(candPage + 1); };
-        ToolTip tipC = new ToolTip(); tipC.SetToolTip(btnCandUp, "上 10 組"); tipC.SetToolTip(btnCandDown, "下 10 組");
-        head.Controls.Add(lblCand); head.Controls.Add(btnCandUp); head.Controls.Add(btnCandDown);
+        btnCheckAll = new RoundButton { Text = "全選", Size = new Size(64, 22), Visible = false, Anchor = AnchorStyles.Top | AnchorStyles.Right };
+        head.Resize += delegate { btnCheckAll.Location = new Point(head.Width - 72, 2); };
+        btnCheckAll.Click += delegate
+        {
+            bool all = lvBook.Items.Count > 0;
+            foreach (ListViewItem it0 in lvBook.Items) if (!it0.Checked) { all = false; break; }
+            foreach (ListViewItem it0 in lvBook.Items) it0.Checked = !all;
+        };
+        head.Controls.Add(lblCand); head.Controls.Add(btnCheckAll);
         root.Controls.Add(head, 0, 5);
 
         // --- 第 5 列:Book 點位清單 ---
@@ -4980,9 +4994,59 @@ class MainForm : Form
     }
 
     // 清單:同一個閥箱只顯示一行 (差值、剩幾個點、已用幾個)
+    bool toolMode;
+    static readonly string[] BookCols = { "[VMB][Submain]Code", "差值", "剩餘點位", "已用", "GAS Name", "VMB Area", "VMB SCADA Status" };
+    static readonly string[] ToolCols = { "[VMB][Submain]Code-Stick", "Tool Chamber", "機台柱位", "Supply Status", "GAS Name", "VMB Area", "VMB SCADA Status" };
+    class ToolRow { public int Row; public string Code = "", Stick = ""; }
+    void SetBookMode(bool tool)
+    {
+        toolMode = tool;
+        lvBook.CheckBoxes = tool;
+        string[] h = tool ? ToolCols : BookCols;
+        for (int i = 0; i < h.Length && i < lvBook.Columns.Count; i++) lvBook.Columns[i].Text = h[i];
+        if (btnCheckAll != null) btnCheckAll.Visible = tool;
+    }
+
+    // 篩選機台碼:列出 Book 裡這個機台碼已填的所有列 (勾選後可一次清除填寫)
+    void ShowToolRows()
+    {
+        string tool = fb[1].Text.Trim();
+        if (tool.Length == 0) { SetStatus(false, "請先填入機台碼 (Source /Tool Code)。"); return; }
+        SheetData sd = SheetData.Load(null);
+        int cTool = sd.Need("Source /Tool Code"), cCode = sd.Need("VMB Code"), cStick = sd.FindStick(), cSup = sd.Need("Supply Status");
+        int cCh, cPos, cGas, cArea, cScada;
+        if (!sd.Find("Tool Chamber", out cCh)) cCh = 0;
+        if (!sd.Find("機台柱位", out cPos)) cPos = 0;
+        if (!sd.Find("GAS Name", out cGas)) cGas = 0;
+        if (!sd.Find("VMB Area", out cArea)) cArea = 0;
+        if (!sd.Find("VMB Scada Status", out cScada)) cScada = 0;
+        suppressBook = true;
+        SetBookMode(true);
+        lvBook.BeginUpdate();
+        lvBook.Items.Clear();
+        int n = 0;
+        for (int r = sd.HR + 1; r <= sd.LastRow; r++)
+        {
+            if (!string.Equals(sd.Cell(r, cTool).Trim(), tool, StringComparison.OrdinalIgnoreCase)) continue;
+            ToolRow tr = new ToolRow { Row = r, Code = sd.Cell(r, cCode), Stick = sd.Cell(r, cStick) };
+            ListViewItem it = new ListViewItem(tr.Stick.Length > 0 ? tr.Code + "-" + tr.Stick : tr.Code) { Tag = tr, UseItemStyleForSubItems = false };
+            it.ForeColor = Color.FromArgb(0xC0, 0x00, 0x00);
+            it.SubItems.Add(cCh > 0 ? sd.Cell(r, cCh) : ""); it.SubItems.Add(cPos > 0 ? sd.Cell(r, cPos) : "");
+            it.SubItems.Add(sd.Cell(r, cSup)); it.SubItems.Add(cGas > 0 ? sd.Cell(r, cGas) : "");
+            it.SubItems.Add(cArea > 0 ? sd.Cell(r, cArea) : ""); it.SubItems.Add(cScada > 0 ? sd.Cell(r, cScada) : "");
+            lvBook.Items.Add(it); n++;
+        }
+        lvBook.EndUpdate();
+        suppressBook = false;
+        lblCand.Text = "機台 " + tool + " 在 Book 的列:共 " + n + " 列 (勾選後按「清除填寫」一次清除)";
+        if (n == 0) SetStatus(false, "Book 裡找不到機台碼「" + tool + "」的列。");
+        else SetStatus(true, "機台碼「" + tool + "」共 " + n + " 列。勾選要清除的列,再按「清除填寫」。");
+    }
+
     void FillBookList(List<Group> groups)
     {
         if (lvBook == null) return;
+        if (toolMode) SetBookMode(false);
         suppressBook = true;
         lvBook.BeginUpdate();
         lvBook.Items.Clear();
@@ -7730,28 +7794,25 @@ class MainForm : Form
             SetStatus(true, "已篩選 " + matched + " 筆、" + glist.Count + " 組" + "。首選:" + best.Code + " (差值 " + best.Dist + "),剩 " + best.Sticks.Count + " 個,已用 " + best.Used + "/" + best.Total + "。已帶入自動填寫頁 VMBStick 預設:" + defStick + noPosNote);
     }
 
-    Label lblCand; Button btnCandUp, btnCandDown;
+    Label lblCand; Button btnCandUp = new Button(), btnCandDown = new Button(), btnCheckAll;
     List<Group> candRanked = new List<Group>();
     int candPage = 0;
 
-    // 最近的閥箱每次顯示 10 組;單獨氣源點很多時,用「上10組 / 下10組」翻頁看別的閥箱
+    // 最近的閥箱全部顯示在清單裡 (不再翻頁,用捲軸看)
+    const int CandPageSize = 100000;
     void ShowCandPage(int page) { ShowCandPage(page, true); }
     void ShowCandPage(int page, bool select)
     {
-        int n = candRanked.Count, pages = Math.Max(1, (n + 9) / 10);
-        if (page < 0) page = 0;
-        if (page >= pages) page = pages - 1;
-        candPage = page;
+        int n = candRanked.Count;
+        candPage = 0;
         suppressSelect = true;
         lbCand.Items.Clear();
-        for (int i = page * 10; i < Math.Min(n, page * 10 + 10); i++) lbCand.Items.Add(candRanked[i]);
+        for (int i = 0; i < n; i++) lbCand.Items.Add(candRanked[i]);
         suppressSelect = false;
-        btnCandUp.Enabled = page > 0; btnCandDown.Enabled = page < pages - 1;
         List<Group> shown = new List<Group>();
         foreach (object go in lbCand.Items) { Group gg = go as Group; if (gg != null) shown.Add(gg); }
         FillBookList(shown);
-        lblCand.Text = n == 0 ? "Book 點位清單"
-            : "最近閥箱 第 " + (page * 10 + 1) + "~" + Math.Min(n, page * 10 + 10) + " 組 / 共 " + n + " 組 (差值小優先)";
+        lblCand.Text = n == 0 ? "Book 點位清單" : "最近閥箱 共 " + n + " 組 (差值小優先)";
         if (select && lbCand.Items.Count > 0) lbCand.SelectedIndex = 0;
     }
 
@@ -8047,12 +8108,21 @@ class MainForm : Form
     {
         SheetData sd = SheetData.Load(null);
         // 清除目前選到的點位那一列 (清單選的 VMBStick)
-        Cand cur = CurrentStick();
-        if (cur == null) { SetStatus(false, "請先在上方選擇要清除的 VMBStick (或在清單點選那一列)。"); return; }
-        int r1 = cur.Row, r2 = cur.Row;
-        if (r1 <= sd.HR || r2 > sd.LastRow) { SetStatus(false, "資料列已變動,請重新篩選。"); return; }
         List<int> rows = new List<int>();
-        rows.Add(r1);
+        bool wasTool = toolMode;
+        if (toolMode)
+        {
+            foreach (ListViewItem it in lvBook.CheckedItems) { ToolRow tr = it.Tag as ToolRow; if (tr != null) rows.Add(tr.Row); }
+            if (rows.Count == 0) { SetStatus(false, "請先在清單勾選要清除的列 (可按右上角「全選」)。"); return; }
+            foreach (int rr in rows) if (rr <= sd.HR || rr > sd.LastRow) { SetStatus(false, "資料列已變動,請重新按「篩選機台碼」。"); return; }
+        }
+        else
+        {
+            Cand cur = CurrentStick();
+            if (cur == null) { SetStatus(false, "請先在上方選擇要清除的 VMBStick (或在清單點選那一列)。"); return; }
+            if (cur.Row <= sd.HR || cur.Row > sd.LastRow) { SetStatus(false, "資料列已變動,請重新篩選。"); return; }
+            rows.Add(cur.Row);
+        }
 
         // 要清除的欄位 = 「自動填寫」會填的欄位 + 管線長度欄
         List<int> clearCols = new List<int>();
@@ -8099,6 +8169,7 @@ class MainForm : Form
         // 狀態已改變:清掉舊的篩選結果,要求重新篩選
         SetPool(new List<Cand>());
         ResetStage1();
+        if (wasTool) { ShowToolRows(); SetStatus(true, "已清除 " + rows.Count + " 列:自動填寫的欄位已清空,Supply Status 改回「" + EmptySupply + "」。"); return; }
         SetStatus(true, "已清除 " + rows.Count + " 列:自動填寫的欄位已清空,Supply Status 改回「" + EmptySupply + "」。請重新按 3 篩選。");
     }
 
