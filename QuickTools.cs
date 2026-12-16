@@ -8,13 +8,13 @@ using System.Reflection;
 using System.Runtime.InteropServices;
 using System.Windows.Forms;
 
-[assembly: AssemblyTitle("Quick book")]
-[assembly: AssemblyProduct("Quick book")]
+[assembly: AssemblyTitle("SG填表器")]
+[assembly: AssemblyProduct("SG填表器")]
 [assembly: AssemblyDescription("Excel 輔助工具:VMB 點位的篩選、填寫與整理")]
-[assembly: AssemblyVersion("1.18.0.0")]
-[assembly: AssemblyFileVersion("1.18.0.0")]
-[assembly: AssemblyCompany("Quick book")]
-[assembly: AssemblyCopyright("Quick book")]
+[assembly: AssemblyVersion("1.19.0.0")]
+[assembly: AssemblyFileVersion("1.19.0.0")]
+[assembly: AssemblyCompany("SG填表器")]
+[assembly: AssemblyCopyright("SG填表器")]
 [assembly: AssemblyTrademark("")]
 
 // ===== 以晚期繫結 (late binding) 控制執行中的 Excel,不需要安裝任何元件 =====
@@ -390,9 +390,9 @@ static class BookDoc
         string err = "";
         try
         {
-            // 每次寫入前都另存一份備份:放在 Book 同資料夾的「Quick book 備份」,檔名帶時間,只保留最近 30 份
+            // 每次寫入前都另存一份備份:放在 Book 同資料夾的「SG填表器 備份」,檔名帶時間,只保留最近 30 份
             {
-                string bdir = System.IO.Path.Combine(System.IO.Path.GetDirectoryName(path), "Quick book 備份");
+                string bdir = System.IO.Path.Combine(System.IO.Path.GetDirectoryName(path), "SG填表器 備份");
                 System.IO.Directory.CreateDirectory(bdir);
                 string stem = System.IO.Path.GetFileNameWithoutExtension(path);
                 string bak = System.IO.Path.Combine(bdir, stem + "_" + DateTime.Now.ToString("yyyyMMdd_HHmmss_fff") + System.IO.Path.GetExtension(path));
@@ -4448,7 +4448,7 @@ class MainForm : Form
     Label lblPipe;
     const string NoChange = "(不變更)";
     const string DefaultSupply = "預排";   // 自動填寫分頁 Supply Status 的預設值
-    const string AppVersion = "A 1.18";     // 版本顯示 (視窗右上角),改版時修改這裡
+    const string AppVersion = "A 1.19";     // 版本顯示 (視窗右上角),改版時修改這裡
     TextBox tbToolQ, tbSupDate, tbSupTools;
     PdfDrawing pdf;                 // 匯入的單線圖
     List<string> pdfGases;          // 單線圖上的氣體 (GAS Name 只能選這些;null = 不限制)
@@ -4512,7 +4512,7 @@ class MainForm : Form
 
     public MainForm()
     {
-        Text = "Quick book";     // 視窗標題不顯示版本 (版本在右下角)
+        Text = "SG填表器";     // 視窗標題不顯示版本 (版本在右下角)
         try { Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath); } catch { }
         Font = new Font("Microsoft JhengHei UI", 10f);
         BackColor = Ui.Bg; ForeColor = Ui.Txt;
@@ -8407,7 +8407,7 @@ class MainForm : Form
         updTip.SetToolTip(lblVer, "有新版 " + ver + ",點一下更新");
         if (!manual && updDeclined == ver) return;                                  // 選過「否」的版本,不再自動跳視窗
         if (MessageBox.Show(this, "有新版 " + ver + " (目前 " + AppVersion.Replace("A ", "") + ")。\n\n要現在更新嗎?\n會下載新版 exe 放在同一個資料夾,舊版會自動刪除,程式會自動重開。",
-            "Quick book 更新", MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes) { updDeclined = ver; return; }
+            "SG填表器 更新", MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes) { updDeclined = ver; return; }
         DoUpdate(ver, file);
     }
 
@@ -8419,9 +8419,9 @@ class MainForm : Form
             string dir = System.IO.Path.GetDirectoryName(self);
             string name = System.IO.Path.GetFileName(file);                       // 只取檔名,避免路徑
             if (!name.EndsWith(".exe", StringComparison.OrdinalIgnoreCase)) throw new Exception("版本檔格式不正確");
-            string final = System.IO.Path.Combine(dir, "Quick book.exe");          // 檔名不帶版本
+            string final = System.IO.Path.Combine(dir, name);                           // 檔名用版本檔指定的 (不帶版本)
             bool swap = string.Equals(final, self, StringComparison.OrdinalIgnoreCase);
-            string target = swap ? System.IO.Path.Combine(dir, "Quick book.new.exe") : final;
+            string target = swap ? System.IO.Path.Combine(dir, "SG填表器.new.exe") : final;
             string tmp = target + ".download";
             Cursor = Cursors.WaitCursor;
             byte[] data;
@@ -8453,14 +8453,14 @@ class MainForm : Form
         {
             Cursor = Cursors.Default;
             MessageBox.Show(this, "更新失敗,目前版本仍可繼續使用。\n" + ex.Message + "\n\n可到 https://github.com/amd10614-hub/book-quick-tool/tree/main/releases/A 手動下載。",
-                "Quick book 更新", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                "SG填表器 更新", MessageBoxButtons.OK, MessageBoxIcon.Warning);
         }
     }
 
     [STAThread]
     static void Main(string[] args)
     {
-        // 同檔名更新:新版 (Quick book.new.exe) 等舊版結束後蓋過去,再用原檔名重新啟動,並刪掉自己
+        // 同檔名更新:新版 (SG填表器.new.exe) 等舊版結束後蓋過去,再用原檔名重新啟動,並刪掉自己
         if (args != null && args.Length >= 2 && args[0] == "--swap")
         {
             string old0 = args[1]; bool ok = false;
