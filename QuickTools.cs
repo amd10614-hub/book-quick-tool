@@ -11,8 +11,8 @@ using System.Windows.Forms;
 [assembly: AssemblyTitle("SG填表器")]
 [assembly: AssemblyProduct("SG填表器")]
 [assembly: AssemblyDescription("Excel 輔助工具:VMB 點位的篩選、填寫與整理")]
-[assembly: AssemblyVersion("1.20.0.0")]
-[assembly: AssemblyFileVersion("1.20.0.0")]
+[assembly: AssemblyVersion("1.21.0.0")]
+[assembly: AssemblyFileVersion("1.21.0.0")]
 [assembly: AssemblyCompany("SG填表器")]
 [assembly: AssemblyCopyright("SG填表器")]
 [assembly: AssemblyTrademark("")]
@@ -390,21 +390,16 @@ static class BookDoc
         string err = "";
         try
         {
-            // 每次寫入前都另存一份備份:放在 Book 同資料夾的「SG填表器 備份」,檔名帶時間,只保留最近 30 份
+            // 只保留一份原始檔:第一次寫入前把原本的 Book 複製到同資料夾的「SG填表器 備份」,之後都直接寫在原本的檔裡,不再另存
             {
                 string bdir = System.IO.Path.Combine(System.IO.Path.GetDirectoryName(path), "SG填表器 備份");
-                System.IO.Directory.CreateDirectory(bdir);
-                string stem = System.IO.Path.GetFileNameWithoutExtension(path);
-                string bak = System.IO.Path.Combine(bdir, stem + "_" + DateTime.Now.ToString("yyyyMMdd_HHmmss_fff") + System.IO.Path.GetExtension(path));
-                System.IO.File.Copy(path, bak, true);
-                System.IO.File.SetAttributes(bak, System.IO.FileAttributes.Normal);
-                try
+                string bak = System.IO.Path.Combine(bdir, System.IO.Path.GetFileNameWithoutExtension(path) + "_原始檔" + System.IO.Path.GetExtension(path));
+                if (!System.IO.File.Exists(bak))
                 {
-                    string[] old = System.IO.Directory.GetFiles(bdir, stem + "_*" + System.IO.Path.GetExtension(path));
-                    Array.Sort(old, StringComparer.Ordinal);
-                    for (int i = 0; i < old.Length - 30; i++) { System.IO.File.SetAttributes(old[i], System.IO.FileAttributes.Normal); System.IO.File.Delete(old[i]); }
+                    System.IO.Directory.CreateDirectory(bdir);
+                    System.IO.File.Copy(path, bak, false);
+                    System.IO.File.SetAttributes(bak, System.IO.FileAttributes.Normal);
                 }
-                catch (Exception) { }
             }
             Dictionary<string, byte[]> z = SgForm.ReadZip(path);
             string sp = SgForm.SheetPathOf(z, sheet);
@@ -4467,7 +4462,7 @@ class MainForm : Form
     Label lblPipe;
     const string NoChange = "(不變更)";
     const string DefaultSupply = "預排";   // 自動填寫分頁 Supply Status 的預設值
-    const string AppVersion = "A 1.20";     // 版本顯示 (視窗右上角),改版時修改這裡
+    const string AppVersion = "A 1.21";     // 版本顯示 (視窗右上角),改版時修改這裡
     TextBox tbToolQ, tbSupDate, tbSupTools;
     PdfDrawing pdf;                 // 匯入的單線圖
     List<string> pdfGases;          // 單線圖上的氣體 (GAS Name 只能選這些;null = 不限制)
