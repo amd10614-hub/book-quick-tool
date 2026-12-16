@@ -11,8 +11,8 @@ using System.Windows.Forms;
 [assembly: AssemblyTitle("SG填表器")]
 [assembly: AssemblyProduct("SG填表器")]
 [assembly: AssemblyDescription("Excel 輔助工具:VMB 點位的篩選、填寫與整理")]
-[assembly: AssemblyVersion("1.22.0.0")]
-[assembly: AssemblyFileVersion("1.22.0.0")]
+[assembly: AssemblyVersion("1.23.0.0")]
+[assembly: AssemblyFileVersion("1.23.0.0")]
 [assembly: AssemblyCompany("SG填表器")]
 [assembly: AssemblyCopyright("SG填表器")]
 [assembly: AssemblyTrademark("")]
@@ -4462,7 +4462,7 @@ class MainForm : Form
     Label lblPipe;
     const string NoChange = "(不變更)";
     const string DefaultSupply = "預排";   // 自動填寫分頁 Supply Status 的預設值
-    const string AppVersion = "A 1.22";     // 版本顯示 (視窗右上角),改版時修改這裡
+    const string AppVersion = "A 1.23";     // 版本顯示 (視窗右上角),改版時修改這裡
     TextBox tbToolQ, tbSupDate, tbSupTools;
     PdfDrawing pdf;                 // 匯入的單線圖
     List<string> pdfGases;          // 單線圖上的氣體 (GAS Name 只能選這些;null = 不限制)
@@ -6206,6 +6206,15 @@ class MainForm : Form
         }
         lblMail = new Label { Location = new Point(0, 86), Size = new Size(500, 70), ForeColor = Color.DimGray, Font = new Font("Microsoft JhengHei UI", 9f), AutoEllipsis = false, Anchor = ALR };
         M.Controls.Add(lblMail);
+        Label lblMailHelp = new Label
+        {
+            Location = new Point(0, 112), Size = new Size(500, 84), Anchor = ALR, ForeColor = Color.FromArgb(0x55, 0x55, 0x55), Font = new Font("Microsoft JhengHei UI", 8.5f),
+            Text = "1. 先選信件種類,再依序複製收件者、CC、標題、內文,貼到信件。\r\n"
+                 + "2. 機台點位圖片 = Book 裡這台機台的列 (照 Book 的顏色),貼在「預排 / 修改 / 確認如下」。\r\n"
+                 + "3. 使用率圖片 = 使用率檔 Log 裡這台機台的紀錄,貼在「使用率更新如下」。\r\n"
+                 + "圖片會存檔並複製到剪貼簿,一次只放一張,貼完再輸出下一張;Mail 本身只有文字。"
+        };
+        M.Controls.Add(lblMailHelp);
         UpdateMailPreview();
     }
 
@@ -7894,7 +7903,7 @@ class MainForm : Form
             try { bmp.Save(path, System.Drawing.Imaging.ImageFormat.Png); }
             catch (Exception ex) { SetStatus(false, "存圖失敗:" + ex.Message); return; }
             bool clip = true; try { Clipboard.SetImage(bmp); } catch (Exception) { clip = false; }
-            SetStatus(true, "已輸出圖片 (" + rows.Count + " 列):" + path + (clip ? ",並複製到剪貼簿。" : "。(剪貼簿複製失敗)"));
+            SetStatus(true, (kind == "supply" ? "已輸出「已供氣機台」Book 圖片" : "已輸出「機台點位」Book 圖片") + " (" + rows.Count + " 列)。\n檔案:" + path + "\n" + (clip ? "已複製到剪貼簿:到 Mail 內文按 Ctrl+V 貼上。剪貼簿一次只放一張圖,貼完再輸出下一張。" : "剪貼簿複製失敗,請直接用上面的檔案。"));
         }
     }
 
@@ -8005,7 +8014,7 @@ class MainForm : Form
         {
             bmp.Save(path, System.Drawing.Imaging.ImageFormat.Png);
             bool clip = true; try { Clipboard.SetImage(bmp); } catch (Exception) { clip = false; }
-            SetStatus(true, "已輸出使用率圖片:" + path + (clip ? ",並複製到剪貼簿。" : "。(剪貼簿複製失敗)"));
+            SetStatus(true, "已輸出「使用率」圖片 (使用率檔 Log 裡 " + tool + " 的紀錄)。\n檔案:" + path + "\n" + (clip ? "已複製到剪貼簿:到 Mail 內文按 Ctrl+V 貼上。剪貼簿一次只放一張圖,貼完再輸出下一張。" : "剪貼簿複製失敗,請直接用上面的檔案。"));
         }
         usagePicDone = true; tabs.SelectedIndex = 1; RefreshSteps();      // 步驟 4 完成,跳到步驟 5
     }
