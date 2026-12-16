@@ -11,8 +11,8 @@ using System.Windows.Forms;
 [assembly: AssemblyTitle("Quick book")]
 [assembly: AssemblyProduct("Quick book")]
 [assembly: AssemblyDescription("Excel 輔助工具:VMB 點位的篩選、填寫與整理")]
-[assembly: AssemblyVersion("1.6.0.0")]
-[assembly: AssemblyFileVersion("1.6.0.0")]
+[assembly: AssemblyVersion("1.7.0.0")]
+[assembly: AssemblyFileVersion("1.7.0.0")]
 [assembly: AssemblyCompany("Quick book")]
 [assembly: AssemblyCopyright("Quick book")]
 [assembly: AssemblyTrademark("")]
@@ -408,6 +408,172 @@ static class BookDoc
         catch (UnauthorizedAccessException ex) { err = "沒有權限寫入 Book 檔,請確認檔案沒有被 Excel 開著、也不是唯讀。(" + ex.Message + ")"; }
         catch (Exception ex) { err = "寫入 Book 失敗:" + ex.Message; }
         return err;
+    }
+}
+
+// ===== 讀 Book 的儲存格樣式 (填色、字色、粗體、欄寬、列高),輸出圖片時還原成和 Excel 一樣的顏色 =====
+class CellFmt { public Color? Fill; public Color Fore = Color.Black; public bool Bold, Italic, IsDate; public int Align; }
+class BookStyle
+{
+    public Dictionary<long, CellFmt> Cells = new Dictionary<long, CellFmt>();
+    public Dictionary<int, int> ColW = new Dictionary<int, int>();       // 欄 → 像素寬
+    public HashSet<int> HiddenCols = new HashSet<int>();
+    public Dictionary<int, int> RowH = new Dictionary<int, int>();
+    public HashSet<int> HiddenRows = new HashSet<int>();
+
+    static readonly string[] Indexed = ("000000,FFFFFF,FF0000,00FF00,0000FF,FFFF00,FF00FF,00FFFF,000000,FFFFFF,FF0000,00FF00,0000FF,FFFF00,FF00FF,00FFFF,"
+        + "800000,008000,000080,808000,800080,008080,C0C0C0,808080,9999FF,993366,FFFFCC,CCFFFF,660066,FF8080,0066CC,CCCCFF,"
+        + "000080,FF00FF,FFFF00,00FFFF,800080,800000,008080,0000FF,00CCFF,CCFFFF,CCFFCC,FFFF99,99CCFF,FF99CC,CC99FF,FFCC99,"
+        + "3366FF,33CCCC,99CC00,FFCC00,FF9900,FF6600,666699,969696,003366,339966,003300,333300,993300,993366,333399,333333").Split(',');
+
+    static Color Hex(string h) { return Color.FromArgb(Convert.ToInt32(h.Substring(0, 2), 16), Convert.ToInt32(h.Substring(2, 2), 16), Convert.ToInt32(h.Substring(4, 2), 16)); }
+
+    static Color Tint(Color c, double t)
+    {
+        if (Math.Abs(t) < 0.0001) return c;
+        double h = c.GetHue(), sat = c.GetSaturation(), l = c.GetBrightness();
+        l = t < 0 ? l * (1 + t) : l * (1 - t) + (1 - (1 - t));
+        return FromHsl(h, sat, Math.Max(0, Math.Min(1, l)));
+    }
+    static Color FromHsl(double h, double s, double l)
+    {
+        double c = (1 - Math.Abs(2 * l - 1)) * s, x = c * (1 - Math.Abs((h / 60) % 2 - 1)), m = l - c / 2, r = 0, g = 0, b = 0;
+        if (h < 60) { r = c; g = x; } else if (h < 120) { r = x; g = c; } else if (h < 180) { g = c; b = x; }
+        else if (h < 240) { g = x; b = c; } else if (h < 300) { r = x; b = c; } else { r = c; b = x; }
+        return Color.FromArgb((int)Math.Round((r + m) * 255), (int)Math.Round((g + m) * 255), (int)Math.Round((b + m) * 255));
+    }
+
+    static List<Color> ThemeColors(Dictionary<string, byte[]> z)
+    {
+        List<Color> l = new List<Color>();
+        string key = null;
+        foreach (string k in z.Keys) if (k.StartsWith("xl/theme/theme") && k.EndsWith(".xml")) { key = k; break; }
+        if (key == null) return l;
+        System.Xml.XmlDocument d = SgForm.Xml(z[key]);
+        System.Xml.XmlNode scheme = null;
+        foreach (System.Xml.XmlNode n in d.GetElementsByTagName("clrScheme")) scheme = n;
+        if (scheme == null) return l;
+        foreach (System.Xml.XmlNode n in scheme.ChildNodes)
+        {
+            System.Xml.XmlElement e = n.FirstChild as System.Xml.XmlElement; if (e == null) { l.Add(Color.Black); continue; }
+            string v = e.GetAttribute("val"); if (e.LocalName == "sysClr") v = e.GetAttribute("lastClr");
+            try { l.Add(Hex(v)); } catch (Exception) { l.Add(Color.Black); }
+        }
+        return l;     // 順序:dk1, lt1, dk2, lt2, accent1~6, hlink, folHlink
+    }
+
+    static Color? ColorOf(System.Xml.XmlElement e, List<Color> theme)
+    {
+        if (e == null) return null;
+        string rgb = e.GetAttribute("rgb"), th = e.GetAttribute("theme"), ix = e.GetAttribute("indexed"), tn = e.GetAttribute("tint");
+        double tint = 0; if (tn.Length > 0) double.TryParse(tn, NumberStyles.Float, CultureInfo.InvariantCulture, out tint);
+        try
+        {
+            if (rgb.Length == 8) return Hex(rgb.Substring(2));
+            if (th.Length > 0)
+            {
+                int t = int.Parse(th); int map = t == 0 ? 1 : t == 1 ? 0 : t == 2 ? 3 : t == 3 ? 2 : t;
+                if (map < theme.Count) return Tint(theme[map], tint);
+            }
+            if (ix.Length > 0) { int i = int.Parse(ix); if (i == 64) return Color.Black; if (i == 65) return Color.White; if (i >= 0 && i < Indexed.Length) return Hex(Indexed[i]); }
+        }
+        catch (Exception) { }
+        return null;
+    }
+
+    public static BookStyle Read(string path, string sheet, List<int> rows)
+    {
+        BookStyle bs = new BookStyle();
+        Dictionary<string, byte[]> z = SgForm.ReadZip(path);
+        List<Color> theme = ThemeColors(z);
+        // 樣式表
+        List<CellFmt> xfs = new List<CellFmt>();
+        System.Xml.XmlDocument st = SgForm.Xml(z["xl/styles.xml"]);
+        Dictionary<int, string> custom = new Dictionary<int, string>();
+        foreach (System.Xml.XmlNode n in st.GetElementsByTagName("numFmt")) { System.Xml.XmlElement e = (System.Xml.XmlElement)n; int id; if (int.TryParse(e.GetAttribute("numFmtId"), out id)) custom[id] = e.GetAttribute("formatCode"); }
+        List<bool[]> fonts = new List<bool[]>(); List<Color> fontCol = new List<Color>();
+        System.Xml.XmlNode fontsN = null, fillsN = null, xfN = null;
+        foreach (System.Xml.XmlNode n in st.GetElementsByTagName("fonts")) fontsN = n;
+        foreach (System.Xml.XmlNode n in st.GetElementsByTagName("fills")) fillsN = n;
+        foreach (System.Xml.XmlNode n in st.GetElementsByTagName("cellXfs")) xfN = n;
+        if (fontsN != null)
+            foreach (System.Xml.XmlNode f in fontsN.ChildNodes)
+            {
+                bool b = false, it = false; Color? col = null;
+                foreach (System.Xml.XmlNode c in f.ChildNodes)
+                {
+                    System.Xml.XmlElement e = c as System.Xml.XmlElement; if (e == null) continue;
+                    if (e.LocalName == "b") b = e.GetAttribute("val") != "0";
+                    else if (e.LocalName == "i") it = e.GetAttribute("val") != "0";
+                    else if (e.LocalName == "color") col = ColorOf(e, theme);
+                }
+                fonts.Add(new bool[] { b, it }); fontCol.Add(col ?? Color.Black);
+            }
+        List<Color?> fills = new List<Color?>();
+        if (fillsN != null)
+            foreach (System.Xml.XmlNode f in fillsN.ChildNodes)
+            {
+                Color? col = null;
+                foreach (System.Xml.XmlNode pf in f.ChildNodes)
+                {
+                    System.Xml.XmlElement pe = pf as System.Xml.XmlElement; if (pe == null || pe.LocalName != "patternFill") continue;
+                    if (pe.GetAttribute("patternType") == "solid")
+                        foreach (System.Xml.XmlNode fg in pe.ChildNodes) { System.Xml.XmlElement fe = fg as System.Xml.XmlElement; if (fe != null && fe.LocalName == "fgColor") col = ColorOf(fe, theme); }
+                }
+                fills.Add(col);
+            }
+        if (xfN != null)
+            foreach (System.Xml.XmlNode n in xfN.ChildNodes)
+            {
+                System.Xml.XmlElement e = n as System.Xml.XmlElement; if (e == null) continue;
+                CellFmt cf = new CellFmt(); int fi, fl, nf;
+                int.TryParse(e.GetAttribute("fontId"), out fi); int.TryParse(e.GetAttribute("fillId"), out fl); int.TryParse(e.GetAttribute("numFmtId"), out nf);
+                if (fi >= 0 && fi < fonts.Count) { cf.Bold = fonts[fi][0]; cf.Italic = fonts[fi][1]; cf.Fore = fontCol[fi]; }
+                if (fl >= 0 && fl < fills.Count) cf.Fill = fills[fl];
+                bool isDate = (nf >= 14 && nf <= 22) || (nf >= 27 && nf <= 36) || (nf >= 45 && nf <= 47) || (nf >= 50 && nf <= 58);
+                string code; if (custom.TryGetValue(nf, out code)) isDate = Regex.IsMatch(Regex.Replace(code, "\"[^\"]*\"|\\[[^\\]]*\\]", ""), "[ymd]", RegexOptions.IgnoreCase);
+                cf.IsDate = isDate;
+                foreach (System.Xml.XmlNode a in e.ChildNodes) { System.Xml.XmlElement ae = a as System.Xml.XmlElement; if (ae != null && ae.LocalName == "alignment") { string h = ae.GetAttribute("horizontal"); cf.Align = h == "center" ? 1 : h == "right" ? 2 : 0; } }
+                xfs.Add(cf);
+            }
+        // 工作表:欄寬、列高、儲存格樣式
+        string xml = Encoding.UTF8.GetString(z[SgForm.SheetPathOf(z, sheet)]);
+        int cols = xml.IndexOf("<cols>");
+        if (cols >= 0)
+        {
+            int ce = xml.IndexOf("</cols>", cols);
+            foreach (Match m in Regex.Matches(xml.Substring(cols, ce - cols), "<col [^>]*>"))
+            {
+                string t = m.Value; int mn = 0, mx = 0; double w = 8.43;
+                Match a; a = Regex.Match(t, "min=\"(\\d+)\""); if (a.Success) mn = int.Parse(a.Groups[1].Value);
+                a = Regex.Match(t, "max=\"(\\d+)\""); if (a.Success) mx = int.Parse(a.Groups[1].Value);
+                a = Regex.Match(t, "width=\"([\\d.]+)\""); if (a.Success) double.TryParse(a.Groups[1].Value, NumberStyles.Float, CultureInfo.InvariantCulture, out w);
+                bool hid = t.Contains("hidden=\"1\"");
+                for (int c = mn; c <= Math.Min(mx, mn + 200); c++) { bs.ColW[c] = (int)(w * 7 + 5); if (hid) bs.HiddenCols.Add(c); }
+            }
+        }
+        int sd0 = xml.IndexOf("<sheetData");
+        foreach (int r in rows)
+        {
+            string key = "<row r=\"" + r + "\"";
+            int i = xml.IndexOf(key, sd0, StringComparison.Ordinal);
+            if (i < 0) continue;
+            int ae2 = xml.IndexOf('>', i);
+            string head = xml.Substring(i, ae2 - i + 1);
+            Match mh = Regex.Match(head, "\\sht=\"([\\d.]+)\""); double ht;
+            if (mh.Success && double.TryParse(mh.Groups[1].Value, NumberStyles.Float, CultureInfo.InvariantCulture, out ht)) bs.RowH[r] = (int)Math.Round(ht * 4 / 3);
+            if (head.Contains("hidden=\"1\"")) bs.HiddenRows.Add(r);
+            if (head.EndsWith("/>")) continue;
+            int re = xml.IndexOf("</row>", ae2, StringComparison.Ordinal);
+            string body = xml.Substring(ae2 + 1, re - ae2 - 1);
+            foreach (Match mc in Regex.Matches(body, "<c r=\"([A-Z]+)\\d+\"([^>]*?)/?>"))
+            {
+                int col = 0; foreach (char ch in mc.Groups[1].Value) col = col * 26 + (ch - 'A' + 1);
+                Match ms = Regex.Match(mc.Groups[2].Value, "\\ss=\"(\\d+)\""); int si;
+                if (ms.Success && int.TryParse(ms.Groups[1].Value, out si) && si < xfs.Count) bs.Cells[(long)r * 100000 + col] = xfs[si];
+            }
+        }
+        return bs;
     }
 }
 
@@ -4198,7 +4364,7 @@ class MainForm : Form
     Label lblPipe;
     const string NoChange = "(不變更)";
     const string DefaultSupply = "預排";   // 自動填寫分頁 Supply Status 的預設值
-    const string AppVersion = "A 1.06";     // 版本顯示 (視窗右上角),改版時修改這裡
+    const string AppVersion = "A 1.07";     // 版本顯示 (視窗右上角),改版時修改這裡
     TextBox tbToolQ, tbSupDate, tbSupTools;
     PdfDrawing pdf;                 // 匯入的單線圖
     List<string> pdfGases;          // 單線圖上的氣體 (GAS Name 只能選這些;null = 不限制)
@@ -4435,6 +4601,8 @@ class MainForm : Form
     ListView lvBook;
     bool suppressBook;
     Label lblHint;
+    Button btnOpenBook;
+    void UpdateOpenBtn() { if (btnOpenBook != null) btnOpenBook.Visible = fillDone; }
 
     // 一格 = 上面標題、下面欄位;隨視窗寬度縮放
     static Control Cell(string text, Control box, int boxH)
@@ -4506,20 +4674,28 @@ class MainForm : Form
         clear.Click += delegate { Run(ClearFilter); };
         Button reload = new RoundButton { Text = "重新讀取資料", Size = new Size(108, 32), Margin = new Padding(0, 0, 8, 0) };
         reload.Click += delegate { Run(delegate { ReloadLists(); SetStatus(true, "已重新讀取資料。"); }); };
-        Button copy = new RoundButton { Text = "複製 VMBStick", Size = new Size(114, 32), Margin = new Padding(0, 0, 8, 0) };
+        Button copy = new RoundButton { Text = "複製機台碼", Size = new Size(100, 32), Margin = new Padding(0, 0, 8, 0) };
         copy.Click += delegate
         {
-            Cand c = CurrentStick();
-            if (c == null || c.Stick.Length == 0) { SetStatus(false, "沒有可複製的 VMBStick。"); return; }
-            Clipboard.SetText(c.Stick);
-            SetStatus(true, "已複製 VMBStick:" + c.Stick);
+            string tool = fb[1].Text.Trim();
+            if (tool.Length == 0) { SetStatus(false, "沒有可複製的機台碼 (Source /Tool Code 是空的)。"); return; }
+            try { Clipboard.SetText(tool); } catch (Exception) { SetStatus(false, "複製失敗,請再試一次。"); return; }
+            SetStatus(true, "已複製機台碼:" + tool);
+        };
+        btnOpenBook = new RoundButton { Text = "打開檔案", Size = new Size(90, 32), Margin = new Padding(0, 0, 8, 0), Visible = false, Primary = true };
+        btnOpenBook.Click += delegate
+        {
+            string path = OfflineBook.Path;
+            if (path.Length == 0 || !System.IO.File.Exists(path)) { SetStatus(false, "找不到 Book 檔案。"); return; }
+            try { System.Diagnostics.Process.Start(path); SetStatus(true, "已開啟 " + System.IO.Path.GetFileName(path) + "。"); }
+            catch (Exception ex) { SetStatus(false, "開啟失敗:" + ex.Message); }
         };
         Button chkArea = new RoundButton { Text = "檢查 Area", Size = new Size(88, 32), Margin = new Padding(0, 0, 8, 0) };
         chkArea.Click += delegate { Run(CheckArea); };
         Button chkRemBtn = new RoundButton { Text = "檢查已移除機台", Size = new Size(120, 32), Margin = new Padding(0, 0, 8, 0) };
         chkRemBtn.Click += delegate { Run(CheckRemoved); };
         lblHint = new Label { Text = "3. 另固定篩 Supply Status =「空」(空白也算)", AutoSize = true, ForeColor = Color.FromArgb(33, 115, 70), Font = new Font("Microsoft JhengHei UI", 8.5f), Margin = new Padding(0, 8, 0, 0) };
-        fbtn.Controls.Add(clear); fbtn.Controls.Add(reload); fbtn.Controls.Add(copy); fbtn.Controls.Add(lblHint);
+        fbtn.Controls.Add(clear); fbtn.Controls.Add(reload); fbtn.Controls.Add(copy); fbtn.Controls.Add(btnOpenBook); fbtn.Controls.Add(lblHint);
         flt.Controls.Add(fbtn, 0, 1); flt.SetColumnSpan(fbtn, 4);
         b2.Anchor = AnchorStyles.Right | AnchorStyles.Top; b2.Margin = new Padding(0, 4, 4, 0);
         flt.Controls.Add(b2, 4, 1);
@@ -5376,7 +5552,7 @@ class MainForm : Form
             }
         }
         catch (Exception ex) { SetStatus(false, "讀取單線圖失敗:" + ex.Message); return; }
-        pdf = d; pdfPath = path.EndsWith(".pdf", StringComparison.OrdinalIgnoreCase) ? null : path; try { UpdateMailPreview(); } catch (Exception) { } lastFlowKey = ""; chamIdx.Clear(); fillDone = false; autoGas = true;
+        pdf = d; pdfPath = path.EndsWith(".pdf", StringComparison.OrdinalIgnoreCase) ? null : path; try { UpdateMailPreview(); } catch (Exception) { } lastFlowKey = ""; chamIdx.Clear(); fillDone = false; autoGas = true; UpdateOpenBtn();
         lvPdf.Items.Clear();
         foreach (PdfGroup g in d.Groups)
             lvPdf.Items.Add(new ListViewItem(new string[] { g.Gas, g.PipeSize, g.Code, g.PF + (g.PFAlt.Length > 0 ? " (另有 " + g.PFAlt + ")" : ""), g.ChamberId }));
@@ -5534,7 +5710,7 @@ class MainForm : Form
 
     void ClearPdf()
     {
-        pdf = null; pdfGases = null; lastFlowKey = ""; chamIdx.Clear(); fillDone = false; autoGas = false;
+        pdf = null; pdfGases = null; lastFlowKey = ""; chamIdx.Clear(); fillDone = false; autoGas = false; UpdateOpenBtn();
         lvPdf.Items.Clear();
         lblPdfInfo.Text = "尚未匯入單線圖。";
         pdfCard.FileName = ""; pdfCard.Invalidate();
@@ -5611,6 +5787,7 @@ class MainForm : Form
     {
         fillDone = true;
         autoGas = false;
+        UpdateOpenBtn();
         RefreshSteps();
         SetStatus(true, note + "單線圖上的氣體都已處理完,篩選填寫完成。可切到「點位 / 表單」繼續。");
     }
@@ -7503,7 +7680,16 @@ class MainForm : Form
         string dir = bookFile != null && bookFile.Path.Length > 0 ? System.IO.Path.GetDirectoryName(bookFile.Path) : "";
         if (dir.Length == 0 || !System.IO.Directory.Exists(dir)) dir = Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory);
         string path = System.IO.Path.Combine(dir, name);
-        using (Bitmap bmp = RenderBookRows(sd, c1, c2, rows))
+        BookStyle bst = null;
+        try
+        {
+            List<int> want = new List<int>();
+            for (int r = sd.TopHR; r <= sd.HR; r++) want.Add(r);
+            want.AddRange(rows);
+            bst = BookStyle.Read(OfflineBook.Path, OfflineBook.Sheet, want);
+        }
+        catch (Exception) { bst = null; }
+        using (Bitmap bmp = RenderBookRows(sd, c1, c2, rows, bst))
         {
             try { bmp.Save(path, System.Drawing.Imaging.ImageFormat.Png); }
             catch (Exception ex) { SetStatus(false, "存圖失敗:" + ex.Message); return; }
@@ -7512,69 +7698,60 @@ class MainForm : Form
         }
     }
 
-    // 把標題列與指定的列畫成表格圖
-    static Bitmap RenderBookRows(SheetData sd, int c1, int c2, List<int> rows)
+    // 把標題列與指定的列畫成表格圖 (儲存格填色、字色、粗體、欄寬、列高都照 Book 的樣式)
+    static Bitmap RenderBookRows(SheetData sd, int c1, int c2, List<int> rows, BookStyle bs)
     {
-        int nc = c2 - c1 + 1;
-        List<int> hdr = new List<int>();
-        for (int r = sd.TopHR; r <= sd.HR; r++) hdr.Add(r);
-        List<int> all = new List<int>(hdr); all.AddRange(rows);
-        string[,] tx = new string[all.Count, nc];
-        for (int i = 0; i < all.Count; i++)
-            for (int j = 0; j < nc; j++)
-            {
-                int col = c1 + j, row = all[i];
-                object v = sd.V[row - sd.R0, col - sd.C0];
-                string t = SheetData.Txt(v);
-                if (i >= hdr.Count && v is double)
-                {
-                    string h = SheetData.Txt(sd.V[sd.HR - sd.R0, col - sd.C0]);
-                    double d = (double)v;
-                    if (h.IndexOf("date", StringComparison.OrdinalIgnoreCase) >= 0 && d > 30000 && d < 80000) t = new DateTime(1899, 12, 30).AddDays(d).ToString("yyyy/MM/dd");
-                }
-                tx[i, j] = t.Replace("\r", " ").Replace("\n", " ");
-            }
-        using (Font f = new Font("Microsoft JhengHei UI", 9f))
-        using (Font fb2 = new Font("Microsoft JhengHei UI", 9f, FontStyle.Bold))
+        if (bs == null) bs = new BookStyle();
+        List<int> cols = new List<int>();
+        for (int c = c1; c <= c2; c++) if (!bs.HiddenCols.Contains(c)) cols.Add(c);
+        List<int> all = new List<int>();
+        for (int r = sd.TopHR; r <= sd.HR; r++) if (!bs.HiddenRows.Contains(r)) all.Add(r);
+        int nh = all.Count;
+        foreach (int r in rows) if (!bs.HiddenRows.Contains(r)) all.Add(r);
+        int[] w = new int[cols.Count];
+        for (int j = 0; j < cols.Count; j++) { int cw; w[j] = bs.ColW.TryGetValue(cols[j], out cw) ? Math.Max(18, cw) : 64; }
+        int[] h = new int[all.Count];
+        for (int i = 0; i < all.Count; i++) { int rh; h[i] = bs.RowH.TryGetValue(all[i], out rh) ? Math.Max(14, rh) : 20; }
+        int W = 1, H = 1; foreach (int x in w) W += x; foreach (int y in h) H += y;
+        Bitmap bmp = new Bitmap(W, H);
+        using (Graphics g = Graphics.FromImage(bmp))
         {
-            int[] w = new int[nc]; int rh = 24;
-            using (Bitmap m = new Bitmap(1, 1)) using (Graphics gm = Graphics.FromImage(m))
-                for (int j = 0; j < nc; j++)
-                {
-                    int mx = 40;
-                    for (int i = 0; i < all.Count; i++)
-                    {
-                        if (tx[i, j].Length == 0) continue;
-                        int tw = (int)gm.MeasureString(tx[i, j], i < hdr.Count ? fb2 : f).Width + 14;
-                        if (tw > mx) mx = tw;
-                    }
-                    w[j] = Math.Min(mx, 260);
-                }
-            int W = 1, H = all.Count * rh + 1;
-            foreach (int x in w) W += x;
-            Bitmap bmp = new Bitmap(W, H);
-            using (Graphics g = Graphics.FromImage(bmp))
+            g.Clear(Color.White);
+            g.TextRenderingHint = System.Drawing.Text.TextRenderingHint.ClearTypeGridFit;
+            using (Pen grid = new Pen(Color.FromArgb(0xBF, 0xBF, 0xBF)))
+            using (Font f0 = new Font("Microsoft JhengHei UI", 9f))
             {
-                g.Clear(Color.White);
-                g.TextRenderingHint = System.Drawing.Text.TextRenderingHint.ClearTypeGridFit;
                 int y = 0;
-                for (int i = 0; i < all.Count; i++, y += rh)
+                for (int i = 0; i < all.Count; i++)
                 {
                     int x = 0;
-                    bool isH = i < hdr.Count;
-                    for (int j = 0; j < nc; j++)
+                    for (int j = 0; j < cols.Count; j++)
                     {
-                        Rectangle rc = new Rectangle(x, y, w[j], rh);
-                        if (isH) using (SolidBrush b = new SolidBrush(Color.FromArgb(0xDD, 0xE8, 0xE6))) g.FillRectangle(b, rc);
-                        g.DrawRectangle(Pens.Silver, rc);
-                        TextRenderer.DrawText(g, tx[i, j], isH ? fb2 : f, new Rectangle(x + 3, y, w[j] - 6, rh), Color.Black,
-                            TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis | TextFormatFlags.SingleLine);
+                        Rectangle rc = new Rectangle(x, y, w[j], h[i]);
+                        CellFmt cf; bs.Cells.TryGetValue((long)all[i] * 100000 + cols[j], out cf);
+                        if (cf == null) cf = new CellFmt();
+                        if (cf.Fill.HasValue) using (SolidBrush b = new SolidBrush(cf.Fill.Value)) g.FillRectangle(b, rc);
+                        g.DrawRectangle(grid, rc);
+                        object v = sd.V[all[i] - sd.R0, cols[j] - sd.C0];
+                        string t;
+                        if (v is double && cf.IsDate && (double)v > 20000 && (double)v < 80000) t = new DateTime(1899, 12, 30).AddDays((double)v).ToString("yyyy/MM/dd");
+                        else t = SheetData.Txt(v);
+                        t = t.Replace("\r", " ").Replace("\n", " ");
+                        if (t.Length > 0)
+                        {
+                            FontStyle fs = (cf.Bold ? FontStyle.Bold : FontStyle.Regular) | (cf.Italic ? FontStyle.Italic : FontStyle.Regular);
+                            using (Font f = new Font(f0, fs))
+                                TextRenderer.DrawText(g, t, f, new Rectangle(x + 2, y, w[j] - 4, h[i]), cf.Fore,
+                                    (cf.Align == 1 ? TextFormatFlags.HorizontalCenter : cf.Align == 2 ? TextFormatFlags.Right : (v is double ? TextFormatFlags.Right : TextFormatFlags.Left))
+                                    | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis | TextFormatFlags.SingleLine);
+                        }
                         x += w[j];
                     }
+                    y += h[i];
                 }
             }
-            return bmp;
         }
+        return bmp;
     }
 
     static string XlCol(int n) { string s = ""; while (n > 0) { int m = (n - 1) % 26; s = (char)('A' + m) + s; n = (n - 1) / 26; } return s; }
