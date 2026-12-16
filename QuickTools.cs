@@ -11,8 +11,8 @@ using System.Windows.Forms;
 [assembly: AssemblyTitle("Quick book")]
 [assembly: AssemblyProduct("Quick book")]
 [assembly: AssemblyDescription("Excel 輔助工具:VMB 點位的篩選、填寫與整理")]
-[assembly: AssemblyVersion("2.48.0.0")]
-[assembly: AssemblyFileVersion("2.48.0.0")]
+[assembly: AssemblyVersion("2.49.0.0")]
+[assembly: AssemblyFileVersion("2.49.0.0")]
 [assembly: AssemblyCompany("Quick book")]
 [assembly: AssemblyCopyright("Quick book")]
 [assembly: AssemblyTrademark("")]
@@ -197,6 +197,7 @@ class SheetData
     public static SheetData Load(object ws)
     {
         if (ws != null) return LoadFrom(ws);
+        if (OfflineBook.Active) return OfflineBook.Get();
         SheetData first = null; Exception firstEx = null; int c;
         try { first = LoadFrom(null); if (first.Find("Source /Tool Code", out c) && first.Find("VMB Code", out c)) return first; }
         catch (Exception ex) { firstEx = ex; }
@@ -249,6 +250,14 @@ class SheetData
         }
         else sd.V[0, 0] = raw;
 
+        Parse(sd);
+        return sd;
+    }
+
+    // 依標題列找出各欄位 (Excel 即時資料與離線讀檔共用)
+    public static void ParseOffline(SheetData sd) { Parse(sd); }
+    static void Parse(SheetData sd)
+    {
         string[] keys = { "VMB Scada Status", "Tool Location", "VMB Area", "GAS Name", "Supply Status", "VMB Code", "VMBStick",
                           "Take off or VMB", "[VMB][Submain]Code", "Stick", "EQ Name", "Tool Code", "Source /Tool Code", "CLOM", "Micap_id" };
         HashSet<string> set = new HashSet<string>();
@@ -303,7 +312,95 @@ class SheetData
         if (sd.PipeCols.Count > 0) sd.Col[pipeKey] = sd.PipeCols[0];
         sd.LastRow = sd.R0 + sd.NR - 1;
         sd.LastCol = sd.C0 + sd.NC - 1;
+    }
+}
+
+// ===== 離線模式:不連 Excel,直接讀 Book 的 xlsx 檔 =====
+static class OfflineBook
+{
+    public static bool Enabled = true;          // 勾選「離線讀 Book」
+    public static string Path = "", Sheet = "";
+    static SheetData cache; static DateTime cacheTime; static string cachePath = "";
+    public static bool Active { get { return Enabled && Path.Length > 0 && System.IO.File.Exists(Path); } }
+
+    public static SheetData Get()
+    {
+        DateTime t = System.IO.File.GetLastWriteTimeUtc(Path);
+        if (cache != null && cachePath == Path + "|" + Sheet && cacheTime == t) return cache;
+        SheetData sd = new SheetData();
+        sd.BookName = System.IO.Path.GetFileName(Path);
+        XlsxGrid.Read(Path, Sheet, sd);
+        SheetData.ParseOffline(sd);
+        cache = sd; cacheTime = t; cachePath = Path + "|" + Sheet;
         return sd;
+    }
+    public static void Reset() { cache = null; }
+}
+
+static class XlsxGrid
+{
+    // 讀出指定分頁的所有儲存格 (數字轉 double、文字轉 string,和 Excel 的 Value2 一樣),填進 SheetData.V
+    public static void Read(string path, string sheetName, SheetData sd)
+    {
+        Dictionary<string, byte[]> z = SgForm.ReadZip(path);
+        List<string> ss = new List<string>();
+        if (z.ContainsKey("xl/sharedStrings.xml"))
+            using (System.Xml.XmlReader xr = System.Xml.XmlReader.Create(new System.IO.MemoryStream(z["xl/sharedStrings.xml"])))
+            {
+                StringBuilder sb = null; bool adv = false;
+                while (adv || xr.Read())
+                {
+                    adv = false;
+                    if (xr.NodeType == System.Xml.XmlNodeType.Element && xr.LocalName == "si") { if (xr.IsEmptyElement) ss.Add(""); else sb = new StringBuilder(); }
+                    else if (xr.NodeType == System.Xml.XmlNodeType.Element && xr.LocalName == "rPh") { xr.Skip(); adv = true; }
+                    else if (xr.NodeType == System.Xml.XmlNodeType.Element && xr.LocalName == "t" && sb != null) { if (!xr.IsEmptyElement) { sb.Append(xr.ReadElementContentAsString()); adv = true; } }
+                    else if (xr.NodeType == System.Xml.XmlNodeType.EndElement && xr.LocalName == "si" && sb != null) { ss.Add(sb.ToString()); sb = null; }
+                }
+            }
+        string sp = SgForm.SheetPathOf(z, sheetName);
+        if (!z.ContainsKey(sp)) throw new Exception("找不到分頁「" + sheetName + "」。");
+        List<int[]> pos = new List<int[]>(); List<object> vals = new List<object>();
+        int minR = int.MaxValue, minC = int.MaxValue, maxR = 0, maxC = 0;
+        using (System.Xml.XmlReader xr = System.Xml.XmlReader.Create(new System.IO.MemoryStream(z[sp])))
+        {
+            bool more = xr.Read();
+            while (more)
+            {
+                if (xr.NodeType == System.Xml.XmlNodeType.Element && xr.LocalName == "c")
+                {
+                    string r = xr.GetAttribute("r") ?? "", t = xr.GetAttribute("t") ?? "";
+                    int i = 0; while (i < r.Length && char.IsLetter(r[i])) i++;
+                    int col = SgForm.ColNum(r.Substring(0, i)), rowNo; int.TryParse(r.Substring(i), out rowNo);
+                    string v = null;
+                    if (!xr.IsEmptyElement)
+                        using (System.Xml.XmlReader sub = xr.ReadSubtree())
+                        {
+                            bool adv = false; sub.Read();
+                            while (adv || sub.Read())
+                            {
+                                adv = false;
+                                if (sub.NodeType == System.Xml.XmlNodeType.Element && (sub.LocalName == "v" || sub.LocalName == "t")) { v = (v ?? "") + sub.ReadElementContentAsString(); adv = true; }
+                            }
+                        }
+                    more = xr.Read();
+                    if (v == null || rowNo <= 0 || col <= 0) continue;
+                    object val;
+                    if (t == "s") { int si; val = int.TryParse(v, out si) && si >= 0 && si < ss.Count ? ss[si] : ""; }
+                    else if (t == "str" || t == "inlineStr" || t == "e") val = v;
+                    else if (t == "b") val = v == "1" ? (object)true : false;
+                    else { double d; val = double.TryParse(v, NumberStyles.Float, CultureInfo.InvariantCulture, out d) ? (object)d : v; }
+                    if (val is string && ((string)val).Length == 0) continue;
+                    pos.Add(new int[] { rowNo, col }); vals.Add(val);
+                    if (rowNo < minR) minR = rowNo; if (rowNo > maxR) maxR = rowNo;
+                    if (col < minC) minC = col; if (col > maxC) maxC = col;
+                }
+                else more = xr.Read();
+            }
+        }
+        if (vals.Count == 0) throw new Exception("分頁「" + sheetName + "」沒有資料。");
+        sd.R0 = minR; sd.C0 = minC; sd.NR = maxR - minR + 1; sd.NC = maxC - minC + 1;
+        sd.V = new object[sd.NR, sd.NC];
+        for (int k = 0; k < vals.Count; k++) sd.V[pos[k][0] - minR, pos[k][1] - minC] = vals[k];
     }
 }
 
@@ -4022,7 +4119,7 @@ class MainForm : Form
     Label lblPipe;
     const string NoChange = "(不變更)";
     const string DefaultSupply = "預排";   // 自動填寫分頁 Supply Status 的預設值
-    const string AppVersion = "B 2.48";     // 版本顯示 (視窗右上角),改版時修改這裡
+    const string AppVersion = "B 2.49";     // 版本顯示 (視窗右上角),改版時修改這裡
     TextBox tbToolQ, tbSupDate, tbSupTools;
     PdfDrawing pdf;                 // 匯入的單線圖
     List<string> pdfGases;          // 單線圖上的氣體 (GAS Name 只能選這些;null = 不限制)
@@ -4068,6 +4165,7 @@ class MainForm : Form
     string lastKey = "";
     string autoMach = "";
     object lastWs;
+    RoundCheck chkOffline;
     int lastStickCol;
     bool suppressSelect;
     bool rebuilding;
@@ -4153,6 +4251,9 @@ class MainForm : Form
         chkTop = new RoundCheck { Text = "視窗置頂 (浮在 Excel 上方)", Checked = true, Location = new Point(14, 750), AutoSize = true };
         chkTop.CheckedChanged += delegate { TopMost = chkTop.Checked; };
         Controls.Add(chkTop);
+        chkOffline = new RoundCheck { Text = "離線讀 Book", Checked = true, Location = new Point(268, 750), AutoSize = true };
+        chkOffline.CheckedChanged += delegate { OfflineBook.Enabled = chkOffline.Checked; OfflineBook.Reset(); SetStatus(true, chkOffline.Checked ? "離線模式:直接讀拖入的 Book 檔,不連 Excel。" : "已改回連 Excel 讀取目前開著的 Book。"); };
+        Controls.Add(chkOffline);
 
         tabs.SelectedIndexChanged += delegate { RefreshSteps(); };
         tabs.SelectedIndexChanged += delegate
@@ -4812,8 +4913,17 @@ class MainForm : Form
     }
 
     // 粉:依已供氣機台,把 Book 的 Supply Status 預排 → 供氣中,並填入供氣日期
+    // 離線模式 (不連 Excel) 時,需要直接改 Excel 的動作先擋下來
+    bool OfflineBlocked()
+    {
+        if (!OfflineBook.Active) return false;
+        SetStatus(false, "離線模式不連 Excel,這個動作需要直接改 Excel 的 Book。\n請取消勾選下方「離線讀 Book」並開啟 Excel 再做 (離線改 Book 檔會在下一版提供)。");
+        return true;
+    }
+
     void SupplyToBook()
     {
+        if (OfflineBlocked()) return;
         if (supplyFile == null) { SetStatus(false, "請先拖入已供氣機台 xlsx。"); return; }
         SheetData sd; List<BookEnt> book = BookEntries(out sd, true);      // 寫入一定用 Excel 目前開著的 Book
         if (bookFile != null && sd.BookName.Length > 0 && !string.Equals(sd.BookName, bookFile.FileName, StringComparison.OrdinalIgnoreCase))
@@ -4909,6 +5019,7 @@ class MainForm : Form
 
     void RunMove()
     {
+        if (OfflineBlocked()) return;
         RowItem s = scSrc.Selected, t = scTgt.Selected;
         if (s == null || t == null) { SetStatus(false, "請從清單選擇(或完整輸入)來源與目標的 VMB Code-VMBStick。"); return; }
         if (s.Row == t.Row) { SetStatus(false, "來源和目標是同一個點位。"); return; }
@@ -6151,6 +6262,7 @@ class MainForm : Form
         try { b = BookFile.Load(path); }
         catch (Exception ex) { SetStatus(false, "讀取 Book 失敗:" + ex.Message); return; }
         bookFile = b;
+        OfflineBook.Path = b.Path; OfflineBook.Sheet = b.Sheet; OfflineBook.Reset();
         SetBookCards(b.FileName);
         if (tabs.SelectedIndex == 5)       // 在「更新資訊」頁拖入的 Book:留在這一頁,和已供氣機台比對
         {
@@ -6478,6 +6590,7 @@ class MainForm : Form
     // 把目前輸入的機台中,Supply Status 為「預排」的列改成「供氣中」
     void PtsToSupplying()
     {
+        if (OfflineBlocked()) return;
         List<string> terms = SplitTerms(tbSupTools.Text, true);
         if (terms.Count == 0) { SetStatus(false, "請先輸入要改成供氣中的機台 (可多台)。"); return; }
         int fi = 0;
@@ -6905,6 +7018,7 @@ class MainForm : Form
 
     void ApplyExcelFilter(SheetData sd, List<KeyValuePair<int, string>> crit)
     {
+        if (sd.Ws == null) return;          // 離線模式不動 Excel,篩選只在程式裡算
         List<KeyValuePair<int, string>> list = new List<KeyValuePair<int, string>>();
         foreach (KeyValuePair<int, string> kv in crit)
             list.Add(new KeyValuePair<int, string>(kv.Key, kv.Value.IndexOf('\u0001') >= 0 ? kv.Value : "=" + kv.Value));
@@ -7316,6 +7430,7 @@ class MainForm : Form
     // 篩選後的 Book (標題列 ~ 最後一列,GAS TYPE ~ Supply Date) 輸出成圖片,存在 Book 同資料夾並複製到剪貼簿
     void ExportBookPicture(string kind)
     {
+        if (OfflineBlocked()) return;
         SheetData sd = SheetData.Load(null);
         string name;
         if (kind == "supply") name = "已供氣_" + DateTime.Today.ToString("yyyyMMdd") + ".png";
@@ -7425,6 +7540,7 @@ class MainForm : Form
 
     void ClearFilter()
     {
+        if (OfflineBook.Active) { SetStatus(true, "離線模式:程式裡的篩選會在下次篩選時重算,沒有動 Excel。"); return; }
         object ws = Xl.Get(Xl.App(), "ActiveSheet");
         if (Convert.ToBoolean(Xl.Get(ws, "FilterMode"))) Xl.Call(ws, "ShowAllData");
         SetStatus(true, "已清除篩選條件。");
@@ -7435,6 +7551,7 @@ class MainForm : Form
     // 檢查 Area:VMB Scada Status 要跟 VMB Area 的區域一致 (例:Area「A1 L20 P2」→ Scada Status 應為 A1)
     void CheckArea()
     {
+        if (OfflineBlocked()) return;
         SheetData sd = SheetData.Load(null);
         if (sd.LastRow <= sd.HR) { SetStatus(false, "標題列下方沒有資料。"); return; }
         int cScada, cArea;
@@ -7484,6 +7601,7 @@ class MainForm : Form
     // 代表機台已被移除,把自動填寫的欄位清空,Supply Status 改回「空」
     void CheckRemoved()
     {
+        if (OfflineBlocked()) return;
         SheetData sd = SheetData.Load(null);
         if (sd.LastRow <= sd.HR) { SetStatus(false, "標題列下方沒有資料。"); return; }
         int cTool = sd.Need("Source /Tool Code");
@@ -7547,6 +7665,7 @@ class MainForm : Form
     // 清除填寫:把 Excel 目前選取的列 (可多列) 的「自動填寫」欄位清空,Supply Status 改回「空」
     void ClearFill()
     {
+        if (OfflineBlocked()) return;
         SheetData sd = SheetData.Load(null);
         int r1, r2;
         try
@@ -7636,6 +7755,7 @@ class MainForm : Form
 
     void ApplyFill()
     {
+        if (OfflineBlocked()) return;
         Cand c = CurrentStick();
         if (c == null && cbStick.Text.Trim().Length > 0 && TryResolveTyped()) c = CurrentStick();
         if (c == null)
