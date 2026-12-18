@@ -14,7 +14,7 @@ namespace SGFill
 {
     public class MainForm : Form
     {
-        public const string VersionNumber = "1.5.2";
+        public const string VersionNumber = "1.5.3";
         public const string Version = "v" + VersionNumber;
 
         public const string AppName = "SG Book填表工具";
@@ -1039,9 +1039,10 @@ namespace SGFill
         void BuildForm()
         {
             var root = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, Padding = new Padding(8, 2, 8, 6) };
-            root.RowStyles.Add(new RowStyle(SizeType.Absolute, 290));
-            root.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+            // 上：點位清單；中：按鈕列；下：使用率表單填入 + Mail；最下：備註
             root.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
+            root.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+            root.RowStyles.Add(new RowStyle(SizeType.Absolute, 290));
             root.RowStyles.Add(new RowStyle(SizeType.Absolute, 110));
 
             var top = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 2, Margin = Padding.Empty };
@@ -1086,7 +1087,7 @@ namespace SGFill
             mailBody.Controls.Add(mailWrap); mailBody.Controls.Add(mailBar); mailBody.Controls.Add(kindBar);
             var gM = Section("Mail", mailBody);
             top.Controls.Add(gU, 0, 0); top.Controls.Add(gM, 1, 0);
-            root.Controls.Add(top, 0, 0);
+            root.Controls.Add(top, 0, 2);
 
             var mid = new FlowLayoutPanel { AutoSize = true, Dock = DockStyle.Fill };
             mid.Controls.Add(Btn("寫入表單", (s, e) => FormWrite(), BtnKind.Primary));
@@ -1099,7 +1100,7 @@ namespace SGFill
             {
                 var p = c.Split('|'); lvForm.Columns.Add(p[0], int.Parse(p[1]));
             }
-            root.Controls.Add(ListStyle.Wrap(lvForm), 0, 2);
+            root.Controls.Add(ListStyle.Wrap(lvForm), 0, 0);
 
             var notes = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 2, Margin = Padding.Empty };
             notes.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 50)); notes.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 50));
