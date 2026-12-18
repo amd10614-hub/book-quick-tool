@@ -14,7 +14,7 @@ namespace SGFill
 {
     public class MainForm : Form
     {
-        public const string VersionNumber = "1.5.3";
+        public const string VersionNumber = "1.5.4";
         public const string Version = "v" + VersionNumber;
 
         public const string AppName = "SG Book填表工具";
@@ -86,7 +86,10 @@ namespace SGFill
             var ss = new StatusStrip { BackColor = Theme.Brown, SizingGrip = false, Padding = new Padding(8, 3, 8, 3) };
             status = new ToolStripStatusLabel("拖入 TUMs、Book、使用率 檔案開始。") { Spring = true, TextAlign = ContentAlignment.MiddleLeft, ForeColor = Theme.Sand };
             ss.Items.Add(status);
-            ss.Items.Add(new ToolStripStatusLabel(Version) { ForeColor = Theme.Tan });
+            verLabel = new ToolStripStatusLabel(Version) { ForeColor = Theme.Tan, ToolTipText = "點這裡檢查更新", IsLink = false };
+            verLabel.Click += (s, e) => CheckUpdate(true);
+            ss.ShowItemToolTips = true;
+            ss.Items.Add(verLabel);
 
             // 分頁列 (圓角分頁按鈕) + 右上角按鈕
             var header = new TableLayoutPanel { Dock = DockStyle.Top, Height = 48, ColumnCount = 2, BackColor = Theme.Bg, Padding = new Padding(8, 8, 8, 2) };
@@ -123,6 +126,8 @@ namespace SGFill
             Shown += (s, e) =>
             {
                 if (startFiles != null && startFiles.Length > 0) DropMany(startFiles.Where(File.Exists).ToArray());
+                Updater.CleanupOld();
+                CheckUpdate(false);
             };
             ResumeLayout(true);
         }
@@ -182,6 +187,71 @@ namespace SGFill
         static Label Lbl(string text, bool bold = false)
         {
             return new Label { Text = text, AutoSize = true, Margin = new Padding(8, 10, 2, 2), ForeColor = Theme.Brown, Font = bold ? new Font(UiFont, 9.5f, FontStyle.Bold) : null };
+        }
+
+        ToolStripStatusLabel verLabel;
+        bool updating;
+
+        /// <summary>檢查更新。manual = 使用者點版本號 (沒新版 / 連不到也會告訴他)；自動檢查失敗時不打擾。</summary>
+        void CheckUpdate(bool manual)
+        {
+            if (updating) return;
+            updating = true;
+            if (manual) verLabel.Text = Version + " 檢查中…";
+            System.Threading.ThreadPool.QueueUserWorkItem(_ =>
+            {
+                Updater.Info info = null; string err = null;
+                try { info = Updater.Check(); } catch (Exception ex) { err = ex.Message; }
+                try { BeginInvoke((Action)(() => UpdateFound(info, err, manual))); } catch { updating = false; }
+            });
+        }
+
+        void UpdateFound(Updater.Info info, string err, bool manual)
+        {
+            verLabel.Text = Version;
+            try
+            {
+                if (info == null)
+                {
+                    if (manual) Warn("連不到更新伺服器 (GitHub)，請稍後再試。\n\n" + err + "\n\n也可以手動到以下網址下載：\n" + Updater.Page);
+                    return;
+                }
+                if (!Updater.Newer(info.Version, VersionNumber))
+                {
+                    if (manual) Info("目前已是最新版 " + Version + "。");
+                    return;
+                }
+                verLabel.Text = Version + "  (有新版 v" + info.Version + ")";
+                verLabel.ForeColor = Theme.Mix(Theme.Rose, Color.White, 0.35);
+                if (busy)
+                {
+                    SetStatus("有新版 v" + info.Version + "，目前正在處理檔案，完成後點右下角版本號更新。");
+                    return;
+                }
+                if (MessageBox.Show(this, "有新版 v" + info.Version + " (目前 " + Version + ")。\n\n要現在更新嗎？程式會下載新版、取代舊檔並自動重新開啟。\n已寫入的檔案都已存檔，不會受影響。",
+                    AppName + " 更新", MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes)
+                {
+                    SetStatus("已略過更新 v" + info.Version + "，之後可點右下角版本號更新。");
+                    return;
+                }
+                Cursor = Cursors.WaitCursor;
+                SetStatus("正在下載 v" + info.Version + "…");
+                Application.DoEvents();
+                string r = null;
+                var th = new System.Threading.Thread(() => r = Updater.Install(info));
+                th.Start();
+                while (th.IsAlive) { Application.DoEvents(); System.Threading.Thread.Sleep(50); }
+                Cursor = Cursors.Default;
+                if (r != "")
+                {
+                    SetStatus("更新失敗：" + r, true);
+                    Warn("更新失敗：\n" + r + "\n\n可以手動到以下網址下載新版，直接取代舊檔：\n" + Updater.Page);
+                    return;
+                }
+                Updater.Restart(null);
+                Close();
+            }
+            finally { updating = false; }
         }
 
         void SetStatus(string s, bool err = false)
