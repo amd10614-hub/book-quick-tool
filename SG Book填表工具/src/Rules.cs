@@ -259,14 +259,19 @@ namespace SGFill
             return Regex.IsMatch(gas ?? "", @"\(\s*Gas\s*[A-Z]\s*\)|^\s*Gas\s*[A-Z]\b", RegexOptions.IgnoreCase);
         }
 
-        static string GasCore(string g) { return Regex.Replace(NormGas(g), @"\(.*?\)", ""); }
+        /// <summary>氣體主名：去掉括號備註與「*n」，例如 HF(5N) → hf、WF6(GC) → wf6、10%B2H6/H2 (DRACO)*3 → 10%b2h6/h2</summary>
+        static string GasCore(string g)
+        {
+            string x = Regex.Replace(NormGas(g), @"\*\d+$", "");
+            x = Regex.Replace(x, @"\(.*?\)", "");
+            return x.Trim();
+        }
 
-        /// <summary>氣體近似：去掉括號後相同，或其中一個包含另一個</summary>
+        /// <summary>近似 = 主名完全相同 (只差括號備註)。不用「包含」：CO2 ≠ CO、CO2 ≠ O2、SiH2Cl2 ≠ Cl2、CHF3 ≠ HF</summary>
         public static bool GasNear(string a, string b)
         {
             string x = GasCore(a), y = GasCore(b);
-            if (x == "" || y == "") return false;
-            return x == y || (x.Length >= 2 && y.Length >= 2 && (x.Contains(y) || y.Contains(x)));
+            return x != "" && x == y;
         }
 
         /// <summary>圖面 (TUMs) 氣體名稱 = Book 氣體名稱：圖面的 PH2 = Book 的 AH2，其他照原樣</summary>
