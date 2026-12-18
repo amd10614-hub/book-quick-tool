@@ -267,7 +267,14 @@ namespace SGFill
             return x.Trim();
         }
 
-        /// <summary>近似 = 主名完全相同 (只差括號備註)。不用「包含」：CO2 ≠ CO、CO2 ≠ O2、SiH2Cl2 ≠ Cl2、CHF3 ≠ HF</summary>
+        /// <summary>同一種氣體：忽略空白、大小寫、結尾「*n」；括號內容要相同 (CO2 ≠ CO2 (白光)(VMB))</summary>
+        public static bool GasSame(string a, string b)
+        {
+            string x = Regex.Replace(NormGas(a), @"\*\d+$", ""), y = Regex.Replace(NormGas(b), @"\*\d+$", "");
+            return x != "" && x == y;
+        }
+
+        /// <summary>只當「提示」用 (不會自動對)：主名相同、只差括號。不用「包含」：CO2 ≠ CO、CO2 ≠ O2</summary>
         public static bool GasNear(string a, string b)
         {
             string x = GasCore(a), y = GasCore(b);

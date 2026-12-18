@@ -192,7 +192,7 @@ namespace SGFill
             return list;
         }
 
-        /// <summary>找「區域 + 氣體」那一列：完全相同 → 用；只有一列近似 → 用；多列近似 → null (請手動)</summary>
+        /// <summary>找「區域 + 氣體」那一列：只用名稱完全相同的 (忽略空白 / 大小寫 / 結尾 *n)。括號是不同系統 (CO2 ≠ CO2 (白光)(VMB) ≠ CO2 (黃光)(VMB))，不自動對；找不到 → null，列出相近的請手動</summary>
         public UsageEntry Find(string bookArea, string gas, out string reason)
         {
             reason = "";
@@ -205,12 +205,10 @@ namespace SGFill
             foreach (var e in inSheets) best = Math.Max(best, UsageAreaScore(bookArea, e.Area));
             if (best < 0) { reason = "使用率找不到區域「" + bookArea + "」(" + string.Join("、", sheets) + ")"; return null; }
             var inArea = inSheets.Where(e => UsageAreaScore(bookArea, e.Area) == best).ToList();
-            var exact = inArea.Where(e => Rules.NormGas(e.Gas) == Rules.NormGas(gas)).ToList();
+            var exact = inArea.Where(e => Rules.GasSame(e.Gas, gas)).ToList();
             if (exact.Count >= 1) return exact[0];
-            var near = inArea.Where(e => Rules.GasNear(e.Gas, gas)).ToList();
-            if (near.Count == 1) return near[0];
-            if (near.Count > 1) { reason = "氣體「" + gas + "」有多列近似 (" + string.Join("、", near.Select(e => e.Gas)) + ")，請手動填"; return null; }
-            reason = "使用率「" + inArea[0].Area + "」找不到氣體「" + gas + "」，請手動填";
+            var near = inArea.Where(e => Rules.GasNear(e.Gas, gas)).Select(e => e.Gas.Replace("\n", " ").Trim()).Distinct().ToList();
+            reason = "使用率「" + inArea[0].Area + "」沒有名稱完全相同的「" + gas + "」" + (near.Count > 0 ? " (相近：" + string.Join("、", near) + ")" : "") + "，請手動填";
             return null;
         }
 
