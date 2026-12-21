@@ -11,8 +11,8 @@ using System.Windows.Forms;
 [assembly: AssemblyTitle("SG填表器")]
 [assembly: AssemblyProduct("SG填表器")]
 [assembly: AssemblyDescription("Excel 輔助工具:VMB 點位的篩選、填寫與整理")]
-[assembly: AssemblyVersion("1.23.0.0")]
-[assembly: AssemblyFileVersion("1.23.0.0")]
+[assembly: AssemblyVersion("1.24.0.0")]
+[assembly: AssemblyFileVersion("1.24.0.0")]
 [assembly: AssemblyCompany("SG填表器")]
 [assembly: AssemblyCopyright("SG填表器")]
 [assembly: AssemblyTrademark("")]
@@ -213,6 +213,19 @@ static class OfflineBook
         return sd;
     }
     public static void Reset() { cache = null; }
+    // 背景執行緒用:先把 Book 解析好 (不動目前的設定),主執行緒再用 Adopt 接手
+    public static SheetData Build(string path, string sheet)
+    {
+        SheetData sd = new SheetData();
+        sd.BookName = System.IO.Path.GetFileName(path);
+        XlsxGrid.Read(path, sheet, sd);
+        SheetData.ParseOffline(sd);
+        return sd;
+    }
+    public static void Adopt(SheetData sd)
+    {
+        cache = sd; cacheTime = System.IO.File.GetLastWriteTimeUtc(Path); cachePath = Path + "|" + Sheet;
+    }
 }
 
 
@@ -4462,7 +4475,7 @@ class MainForm : Form
     Label lblPipe;
     const string NoChange = "(不變更)";
     const string DefaultSupply = "預排";   // 自動填寫分頁 Supply Status 的預設值
-    const string AppVersion = "A 1.23";     // 版本顯示 (視窗右上角),改版時修改這裡
+    const string AppVersion = "A 1.24";     // 版本顯示 (視窗右上角),改版時修改這裡
     TextBox tbToolQ, tbSupDate, tbSupTools;
     PdfDrawing pdf;                 // 匯入的單線圖
     List<string> pdfGases;          // 單線圖上的氣體 (GAS Name 只能選這些;null = 不限制)
@@ -6701,6 +6714,25 @@ class MainForm : Form
         RunFormCompare();
     }
 
+    // 在背景執行緒跑 work,等的時候持續處理視窗訊息 (視窗不會變「沒有回應」),並暫時鎖住視窗避免重複操作
+    int bgDepth;
+    void BgRun(Action work)
+    {
+        Exception err = null;
+        System.Threading.Thread th = new System.Threading.Thread(delegate () { try { work(); } catch (Exception e) { err = e; } });
+        th.IsBackground = true;
+        bool wasEnabled = Enabled; Cursor old = Cursor.Current;
+        bgDepth++;
+        try
+        {
+            Enabled = false; Cursor.Current = Cursors.WaitCursor;
+            th.Start();
+            while (!th.Join(30)) Application.DoEvents();
+        }
+        finally { bgDepth--; Enabled = wasEnabled; Cursor.Current = old; }
+        if (err != null) throw err;
+    }
+
     void ImportBook(string path)
     {
         if (path == null)
@@ -6712,12 +6744,24 @@ class MainForm : Form
             }
         }
         SetStatus(true, "讀取 Book 中,請稍候…");
-        Application.DoEvents();
-        BookFile b;
-        try { b = BookFile.Load(path); }
+        BookFile b = null; SheetData preSd = null; Dictionary<int, bool> preRed = null;
+        try
+        {
+            // 讀檔、解析、判斷紅字都在背景執行緒做,視窗不會當掉
+            BgRun(delegate
+            {
+                b = BookFile.Load(path);
+                preSd = OfflineBook.Build(b.Path, b.Sheet);
+                try { preRed = BookStyle.RedRows(b.Path, b.Sheet, preSd.Need("VMB Code")); } catch (Exception) { preRed = null; }
+            });
+        }
         catch (Exception ex) { SetStatus(false, "讀取 Book 失敗:" + ex.Message); return; }
         bookFile = b;
-        OfflineBook.Path = b.Path; OfflineBook.Sheet = b.Sheet; OfflineBook.Reset(); UpdateOpenBtn();
+        OfflineBook.Path = b.Path; OfflineBook.Sheet = b.Sheet; OfflineBook.Reset(); OfflineBook.Adopt(preSd); UpdateOpenBtn();
+        if (preRed != null)
+        {
+            try { codeRed = preRed; codeRedKey = OfflineBook.Path + "|" + OfflineBook.Sheet + "|" + System.IO.File.GetLastWriteTimeUtc(OfflineBook.Path).Ticks; } catch (Exception) { }
+        }
         SetBookCards(b.FileName);
         if (tabs.SelectedIndex == 2)       // 在「更新資訊」頁拖入的 Book:留在這一頁,和已供氣機台比對
         {
@@ -6737,13 +6781,18 @@ class MainForm : Form
     // 拖入的 xlsx:有 SG、BG 分頁的是表單,其餘當作 Book
     void ImportXlsx(string path)
     {
-        bool isForm;
-        try { isForm = BookFile.LooksLikeForm(path); }
+        bool isForm = false, isUsage = false, isSupply = false;
+        SetStatus(true, "讀取檔案中,請稍候…");
+        try
+        {
+            BgRun(delegate
+            {
+                isForm = BookFile.LooksLikeForm(path);
+                if (!isForm) { try { isUsage = UsageFile.LooksLikeUsage(path); } catch (Exception) { } }
+                if (!isForm && !isUsage) { try { isSupply = SupplyFile.LooksLike(path); } catch (Exception) { } }
+            });
+        }
         catch (Exception ex) { SetStatus(false, "讀取檔案失敗:" + ex.Message); return; }
-        bool isUsage = false;
-        if (!isForm) { try { isUsage = UsageFile.LooksLikeUsage(path); } catch (Exception) { } }
-        bool isSupply = false;
-        if (!isForm && !isUsage) { try { isSupply = SupplyFile.LooksLike(path); } catch (Exception) { } }
         if (isForm) ImportPdf(path);          // 單線圖頁:TUMs xlsx 就是單線圖的辨識來源
         else if (isForm) ImportForm(path); else if (isUsage) ImportUsage(path); else if (isSupply) ImportSupply(path); else ImportBook(path);
     }
