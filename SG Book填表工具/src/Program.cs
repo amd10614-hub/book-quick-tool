@@ -9,7 +9,8 @@ using System.Windows.Forms;
 [assembly: System.Reflection.AssemblyInformationalVersion(SGFill.MainForm.VersionNumber)]
 [assembly: System.Reflection.AssemblyDescription("SG Book填表工具")]
 [assembly: System.Reflection.AssemblyCompany("")]
-[assembly: System.Reflection.AssemblyCopyright("")]
+[assembly: System.Runtime.Versioning.TargetFramework(".NETFramework,Version=v4.5", FrameworkDisplayName = ".NET Framework 4.5")]
+[assembly: System.Reflection.AssemblyCopyright("Copyright © 2026")]
 
 namespace SGFill
 {
