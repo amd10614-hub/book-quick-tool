@@ -14,7 +14,7 @@ namespace SGFill
 {
     public class MainForm : Form
     {
-        public const string VersionNumber = "1.5.8";
+        public const string VersionNumber = "1.5.9";
         public const string Version = "v" + VersionNumber;
 
         public const string AppName = "SG Book填表工具";
@@ -257,7 +257,7 @@ namespace SGFill
                 var files = e.Data.GetData(DataFormats.FileDrop) as string[];
                 if (files == null || files.Length == 0) return;
                 // 一次拖多個檔案 → 每個檔案自動判斷是 TUMs / Book / 使用率
-                if (files.Length > 1) DropMany(files); else drop(files[0]);
+                if (files.Length > 1 || IsTxt(files[0])) DropMany(files); else drop(files[0]);
             };
             foreach (Control c in new Control[] { p, t, f }) { c.AllowDrop = true; c.DragEnter += enter; c.DragDrop += dd; }
             return p;
@@ -537,6 +537,7 @@ namespace SGFill
         void DropMany(string[] files)
         {
             // 先 TUMs、再 Book、最後 使用率 (Book 讀完會自動重新套用 TUMs 並篩選)
+            foreach (var t in files.Where(IsTxt)) LoadRecipients(t);
             var list = files.Where(f => f.EndsWith(".xlsx", StringComparison.OrdinalIgnoreCase) || f.EndsWith(".xlsm", StringComparison.OrdinalIgnoreCase)).ToList();
             Func<string, int> order = f =>
             {
@@ -547,6 +548,25 @@ namespace SGFill
             };
             // 拖放事件要先結束，檔案總管才不會卡住，所以延後處理
             BeginInvoke((Action)(() => { foreach (var f in list.OrderBy(order)) DropAny(f); }));
+        }
+
+        static bool IsTxt(string f) { return f.EndsWith(".txt", StringComparison.OrdinalIgnoreCase); }
+
+        // Mail 收件者：只用拖進來的 txt，讀一次留在記憶體 (程式不會自己去資料夾找檔案)
+        List<string> mailTo, mailCc;
+        string mailListName;
+
+        void LoadRecipients(string path)
+        {
+            try
+            {
+                var to = Mail.ReadList(path, "收件者");
+                var cc = Mail.ReadList(path, "CC");
+                if (to.Count == 0 && cc.Count == 0) { Warn(Path.GetFileName(path) + " 裡沒有 [收件者] 或 [CC] 名單。"); return; }
+                mailTo = to; mailCc = cc; mailListName = Path.GetFileName(path);
+                SetStatus("收件者名單讀入：" + mailListName + " (收件者 " + to.Count + " 位、CC " + cc.Count + " 位)");
+            }
+            catch (Exception ex) { Warn("讀取 " + Path.GetFileName(path) + " 失敗：" + ex.Message); }
         }
 
         void DropAny(string path)
@@ -592,6 +612,7 @@ namespace SGFill
             string path = book.Path;
             RunBusy("重新讀取 Book", () => { b = BookModel.Load(path); }, () =>
             {
+                b.Original = book.Original;   // 保留第一次拖入時的內容
                 book = b;
                 FillFilterCombos(true);
                 if (toolMode) ToolFilter(); else DoFind(false);
@@ -613,7 +634,7 @@ namespace SGFill
                 if (up != null) u = UsageFile.Load(up);
             }, () =>
             {
-                if (b != null) { book = b; FillFilterCombos(true); FillMoveLists(); }
+                if (b != null) { b.Original = book.Original; book = b; FillFilterCombos(true); FillMoveLists(); }
                 if (u != null) usage = u;
                 if (t != null) { tums = t; ApplyTums(true); }
                 else DoFind(false);
@@ -1231,20 +1252,15 @@ namespace SGFill
 
         void CopyRecipients(string section)
         {
-            string file = Mail.FindRecipientFile(Application.StartupPath, book != null ? book.Path : null);
-            if (file == null)
+            if (mailTo == null && mailCc == null)
             {
-                Warn("找不到「" + Mail.RecipientFile + "」。\n請把它放在 exe 旁邊 (同一個資料夾)：\n" + Application.StartupPath);
+                Warn("請把「" + Mail.RecipientFile + "」拖進視窗 (可以跟 TUMs / Book / 使用率 一起拖)。\n程式只讀拖進來的檔案，不會自己去資料夾找。");
                 return;
             }
-            try
-            {
-                var list = Mail.ReadList(file, section);
-                if (list.Count == 0) { Warn(Mail.RecipientFile + " 裡的 [" + section + "] 沒有名單。"); return; }
-                Clipboard.SetText(string.Join("; ", list));
-                SetStatus("已複製" + (section == "CC" ? " CC" : "收件者") + "：" + list.Count + " 位 (" + Mail.RecipientFile + ")");
-            }
-            catch (Exception ex) { Warn("讀取 " + Mail.RecipientFile + " 失敗：" + ex.Message); }
+            var list = section == "CC" ? mailCc : mailTo;
+            if (list == null || list.Count == 0) { Warn(mailListName + " 裡的 [" + section + "] 沒有名單。"); return; }
+            Clipboard.SetText(string.Join("; ", list));
+            SetStatus("已複製" + (section == "CC" ? " CC" : "收件者") + "：" + list.Count + " 位 (" + mailListName + ")");
         }
 
         void ExportUsageImage()

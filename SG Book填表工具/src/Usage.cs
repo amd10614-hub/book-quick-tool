@@ -301,23 +301,8 @@ namespace SGFill
 
     public static class UsageOps
     {
-        static readonly Dictionary<string, BookModel> backupCache = new Dictionary<string, BookModel>();
-
-        /// <summary>備份資料夾裡的原始 Book (扣點時用來找舊的點位 / 區域)</summary>
-        public static BookModel BackupBook(BookModel b)
-        {
-            try
-            {
-                string dir = System.IO.Path.Combine(System.IO.Path.GetDirectoryName(System.IO.Path.GetFullPath(b.Path)), Backup.Folder);
-                string f = System.IO.Path.Combine(dir, System.IO.Path.GetFileNameWithoutExtension(b.Path) + "_原始檔" + System.IO.Path.GetExtension(b.Path));
-                if (!File.Exists(f)) return null;
-                string key = f + "|" + File.GetLastWriteTimeUtc(f).Ticks;
-                BookModel m;
-                if (!backupCache.TryGetValue(key, out m)) { m = BookModel.Load(f); backupCache.Clear(); backupCache[key] = m; }
-                return m;
-            }
-            catch { return null; }
-        }
+        /// <summary>寫入前的 Book (拖入當下留在記憶體的內容)，扣點時用來找舊的點位 / 區域；不讀任何其他檔案</summary>
+        public static BookModel BackupBook(BookModel b) { return b == null ? null : b.Original; }
 
         public static List<UsagePoint> ToolPoints(BookModel b, string tool)
         {

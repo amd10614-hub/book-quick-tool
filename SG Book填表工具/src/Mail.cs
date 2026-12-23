@@ -106,13 +106,6 @@ namespace SGFill
         }
 
         // ---------------------------------------------------------------- 收件者
-        public static string FindRecipientFile(string exeDir, string bookPath)
-        {
-            var cands = new List<string> { Path.Combine(exeDir, RecipientFile) };
-            if (!string.IsNullOrEmpty(bookPath)) cands.Add(Path.Combine(Path.GetDirectoryName(bookPath), RecipientFile));
-            return cands.FirstOrDefault(File.Exists);
-        }
-
         /// <summary>讀「Mail收件者.txt」：[收件者] / [CC] 兩段，每行 名稱 &lt;信箱&gt;，去掉 1. 與結尾頓號</summary>
         public static List<string> ReadList(string file, string section)
         {

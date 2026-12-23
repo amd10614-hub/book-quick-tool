@@ -28,6 +28,7 @@ namespace SGFill
         public bool BannedTarget { get { return System.Text.RegularExpressions.Regex.IsMatch(Stick.Trim(), @"^V(E|0|1)$", System.Text.RegularExpressions.RegexOptions.IgnoreCase); } }
         public bool EmptyStatus { get { return Status.Trim() == "" || Status.Trim() == "空"; } }
         public bool Available { get { return EmptyStatus && Tool.Trim() == "" && !System.Text.RegularExpressions.Regex.IsMatch(Stick.Trim(), @"^[Vv]\d*$"); } }
+        public BookRow Clone() { return (BookRow)MemberwiseClone(); }
     }
 
     public class VmbGroup
@@ -63,6 +64,13 @@ namespace SGFill
         public XStyles Styles;
         public Dictionary<string, BookRow> ByCodeStick = new Dictionary<string, BookRow>(StringComparer.OrdinalIgnoreCase);
         public Dictionary<string, Color> ColorOverride = new Dictionary<string, Color>(); // "row,col" → 寫入後的字色
+        /// <summary>拖入當下的內容 (寫入前)，扣點時找舊點位用；不再去讀備份資料夾的檔案</summary>
+        public BookModel Original;
+
+        public BookModel Snapshot()
+        {
+            return new BookModel { Path = Path, Kind = Kind, SheetName = SheetName, C = C, Styles = Styles, Rows = Rows.Select(r => r.Clone()).ToList() };
+        }
 
         public static BookModel Load(string path)
         {
@@ -101,6 +109,7 @@ namespace SGFill
                 b.Rows.Add(br);
                 if (!b.ByCodeStick.ContainsKey(br.CodeStick)) b.ByCodeStick[br.CodeStick] = br;
             }
+            b.Original = b.Snapshot();
             return b;
         }
 
