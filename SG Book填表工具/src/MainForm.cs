@@ -14,7 +14,7 @@ namespace SGFill
 {
     public class MainForm : Form
     {
-        public const string VersionNumber = "1.5.9";
+        public const string VersionNumber = "1.6.0";
         public const string Version = "v" + VersionNumber;
 
         public const string AppName = "SG Book填表工具";
@@ -837,7 +837,8 @@ namespace SGFill
             var m = Rules.ParseMachine(txtCol.Text);
             bool colOk = m.Valid && m.HasNum;
             foreach (var g in groups) g.Diff = colOk ? Rules.Distance(m, g.Pos) : null;
-            if (colOk) groups = groups.OrderBy(g => g.Diff ?? int.MaxValue).ThenBy(g => g.Code).ToList();
+            // 排序：差值小的優先，再來是閥箱剩下的空點位少的
+            groups = groups.OrderBy(g => g.Diff ?? int.MaxValue).ThenBy(g => g.Rows.Count(r => r.Available)).ThenBy(g => g.Code).ToList();
             shown = groups;
             SetGroupColumns();
             lv.BeginUpdate();
@@ -1022,7 +1023,7 @@ namespace SGFill
             var src = book.Find(txtSrc.Text); var dst = book.Find(txtDst.Text);
             if (src == null || dst == null) { Warn("請從清單選擇(或完整輸入)來源與目標的 VMB Code-VMBStick。"); return; }
             if (src == dst) { Warn("來源和目標是同一個點位。"); return; }
-            if (dst.BannedTarget) { Warn("目標的 VMBStick 是 " + dst.Stick + " (VE、V0、V1 禁止使用)。"); return; }
+            if (dst.BannedTarget) { Warn("目標的 VMBStick 是 " + dst.Stick + " (V 開頭的 port，例如 V、VE、VE1、V1，不能使用)。"); return; }
             if (dst.Tool.Trim() != "") { Warn("目標 " + dst.CodeStick + " 已經有機台 " + dst.Tool + "，不能搬入。\n請選沒有機台碼的點位。"); return; }
             if (src.Tool.Trim() == "") { Warn("來源 " + src.CodeStick + " 沒有機台碼，沒有東西可以搬。"); return; }
             // 注意事項

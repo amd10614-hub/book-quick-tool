@@ -197,9 +197,17 @@ namespace SGFill
         }
 
         /// <summary>GAS 篩選：book 氣體 = 篩選字，或 篩選字(xxx)</summary>
+        /// <summary>比對用的氣體鍵：NormGas，再把別名換成同一個 (AH2 = PH2)</summary>
+        public static string GasKey(string s)
+        {
+            string n = NormGas(s);
+            if (n == "ah2" || n.StartsWith("ah2(") || n.StartsWith("ah2*")) n = "ph2" + n.Substring(3);
+            return n;
+        }
+
         public static bool GasMatch(string bookGas, string token)
         {
-            string g = NormGas(bookGas), t = NormGas(token);
+            string g = GasKey(bookGas), t = GasKey(token);
             if (t == "") return true;
             return g == t || g.StartsWith(t + "(");
         }
@@ -262,7 +270,7 @@ namespace SGFill
         /// <summary>氣體主名：去掉括號備註與「*n」，例如 HF(5N) → hf、WF6(GC) → wf6、10%B2H6/H2 (DRACO)*3 → 10%b2h6/h2</summary>
         static string GasCore(string g)
         {
-            string x = Regex.Replace(NormGas(g), @"\*\d+$", "");
+            string x = Regex.Replace(GasKey(g), @"\*\d+$", "");
             x = Regex.Replace(x, @"\(.*?\)", "");
             return x.Trim();
         }
@@ -270,7 +278,7 @@ namespace SGFill
         /// <summary>同一種氣體：忽略空白、大小寫、結尾「*n」；括號內容要相同 (CO2 ≠ CO2 (白光)(VMB))</summary>
         public static bool GasSame(string a, string b)
         {
-            string x = Regex.Replace(NormGas(a), @"\*\d+$", ""), y = Regex.Replace(NormGas(b), @"\*\d+$", "");
+            string x = Regex.Replace(GasKey(a), @"\*\d+$", ""), y = Regex.Replace(GasKey(b), @"\*\d+$", "");
             return x != "" && x == y;
         }
 
@@ -287,7 +295,7 @@ namespace SGFill
         public static bool GasEq(string a, string b)
         {
             string x = NormGas(a), y = NormGas(b);
-            if (x == y || GasMatch(a, b) || GasMatch(b, a)) return true;
+            if (GasKey(a) == GasKey(b) || GasMatch(a, b) || GasMatch(b, a)) return true;
             foreach (var al in GasAlias) if (al.Contains(x) && al.Contains(y)) return true;
             return false;
         }

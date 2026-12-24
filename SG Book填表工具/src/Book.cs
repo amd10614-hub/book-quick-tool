@@ -24,27 +24,56 @@ namespace SGFill
                       Pipe = "", Status = "", SupplyDate = "", Pressure = "", Flow = "", EqK = "", VDate = "", Odd = "", Vendor = "", ToolLoc = "";
         public Color CodeColor = Color.Black;
         public string CodeStick { get { return Stick == "" ? Code : Code + "-" + Stick; } }
-        /// <summary>VE、V0、V1 禁止當作搬入目標</summary>
-        public bool BannedTarget { get { return System.Text.RegularExpressions.Regex.IsMatch(Stick.Trim(), @"^V(E|0|1)$", System.Text.RegularExpressions.RegexOptions.IgnoreCase); } }
+        /// <summary>V 開頭的 port 禁止當作搬入目標</summary>
+        public bool BannedTarget { get { return VPort; } }
+        /// <summary>V 開頭的 port (V、VE、VE1、V1…) 不能用</summary>
+        public bool VPort { get { return Stick.Trim().StartsWith("V", StringComparison.OrdinalIgnoreCase); } }
         public bool EmptyStatus { get { return Status.Trim() == "" || Status.Trim() == "空"; } }
-        public bool Available { get { return EmptyStatus && Tool.Trim() == "" && !System.Text.RegularExpressions.Regex.IsMatch(Stick.Trim(), @"^[Vv]\d*$"); } }
+        public bool Available { get { return EmptyStatus && Tool.Trim() == "" && !VPort; } }
         public BookRow Clone() { return (BookRow)MemberwiseClone(); }
     }
 
     public class VmbGroup
     {
         public string Code;
+        public BookKind Kind;
         public List<BookRow> Rows = new List<BookRow>();
         public ColPos Pos;
         public int? Diff;
         public BookRow First { get { return Rows[0]; } }
-        public List<BookRow> Free { get { return Rows.Where(r => r.Available).ToList(); } }
+        /// <summary>空的點位，依選點優先順序：A1A2 從 S1 往 S10；A3、A3-2 從 S10 往 S1</summary>
+        public List<BookRow> Free { get { return StickOrder(Rows.Where(r => r.Available), Kind != BookKind.A1A2); } }
+
+        public static List<BookRow> StickOrder(IEnumerable<BookRow> rows, bool desc)
+        {
+            var list = rows.Select((r, i) => new { r, i, k = StickNums(r.Stick) }).ToList();
+            list.Sort((a, b) =>
+            {
+                if ((a.k == null) != (b.k == null)) return a.k == null ? 1 : -1;     // 沒有編號的放後面
+                if (a.k != null)
+                    for (int j = 0; j < 2; j++)
+                    {
+                        int c = a.k[j].CompareTo(b.k[j]);
+                        if (c != 0) return desc ? -c : c;
+                    }
+                return a.i.CompareTo(b.i);
+            });
+            return list.Select(x => x.r).ToList();
+        }
+
+        /// <summary>S10 → [10,0]、S3-2 → [3,2]、5 → [5,0]；其他 → null</summary>
+        static int[] StickNums(string stick)
+        {
+            var m = System.Text.RegularExpressions.Regex.Match((stick ?? "").Trim(), @"^[Ss]?(\d+)(?:-(\d+))?$");
+            if (!m.Success) return null;
+            return new[] { int.Parse(m.Groups[1].Value), m.Groups[2].Success ? int.Parse(m.Groups[2].Value) : 0 };
+        }
         public int Used { get { return Rows.Count(r => !r.Available); } }
         public string FreeText
         {
             get
             {
-                var f = Free;
+                var f = StickOrder(Rows.Where(r => r.Available), false);
                 if (f.Count == 0) return "剩 0 個";
                 string list = f.Count == 1 ? f[0].Stick : f.Count == 2 ? f[0].Stick + "、" + f[1].Stick : f[0].Stick + "~" + f[f.Count - 1].Stick;
                 if (list.Trim() == "" || list == "~") return "剩 " + f.Count + " 個";
@@ -163,7 +192,7 @@ namespace SGFill
                 VmbGroup g;
                 if (!d.TryGetValue(r.Code, out g))
                 {
-                    g = new VmbGroup { Code = r.Code, Pos = Rules.ParseSource(r.Code) };
+                    g = new VmbGroup { Code = r.Code, Kind = Kind, Pos = Rules.ParseSource(r.Code) };
                     d[r.Code] = g; list.Add(g);
                 }
                 g.Rows.Add(r);

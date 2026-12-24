@@ -147,7 +147,7 @@ namespace SGFill
                 int n = 1;
                 var m = Regex.Match(t, @"^(.*?)\s*[*xX×]\s*(\d+)$");
                 if (m.Success) { t = m.Groups[1].Value.Trim(); n = int.Parse(m.Groups[2].Value); }
-                int idx = list.FindIndex(k => Rules.NormGas(k.Key) == Rules.NormGas(t));
+                int idx = list.FindIndex(k => Rules.GasKey(k.Key) == Rules.GasKey(t));
                 if (idx >= 0) list[idx] = new KeyValuePair<string, int>(list[idx].Key, list[idx].Value + n);
                 else list.Add(new KeyValuePair<string, int>(t, n));
             }
@@ -347,12 +347,12 @@ namespace SGFill
                 c.Delta += delta;
             };
 
-            var gasKeys = p.Points.Select(x => Rules.NormGas(x.Gas)).Distinct().ToList();
-            foreach (var pv in prev) if (!gasKeys.Contains(Rules.NormGas(pv.Key))) gasKeys.Add(Rules.NormGas(pv.Key));
+            var gasKeys = p.Points.Select(x => Rules.GasKey(x.Gas)).Distinct().ToList();
+            foreach (var pv in prev) if (!gasKeys.Contains(Rules.GasKey(pv.Key))) gasKeys.Add(Rules.GasKey(pv.Key));
             foreach (var gk in gasKeys)
             {
-                var cur = p.Points.Where(x => Rules.NormGas(x.Gas) == gk).ToList();
-                var pvk = prev.FirstOrDefault(k => Rules.NormGas(k.Key) == gk);
+                var cur = p.Points.Where(x => Rules.GasKey(x.Gas) == gk).ToList();
+                var pvk = prev.FirstOrDefault(k => Rules.GasKey(k.Key) == gk);
                 int had = pvk.Key != null ? pvk.Value : 0;
                 string gasName = cur.Count > 0 ? cur[0].Gas : pvk.Key;
                 if (Rules.IsSpecialMix(gasName)) { p.Notes.Add("特殊混氣 " + gasName + "：不加點"); foreach (var x in cur) p.PointStatus[x.CodeStick] = "特殊混氣不加點"; continue; }
@@ -367,7 +367,7 @@ namespace SGFill
                 if (d > 0)
                 {
                     // 新增的點位：備份 Book 裡沒有的優先，不夠再取最後面的
-                    var oldSet = new HashSet<string>(oldPts.Where(x => Rules.NormGas(x.Gas) == gk).Select(x => x.CodeStick), StringComparer.OrdinalIgnoreCase);
+                    var oldSet = new HashSet<string>(oldPts.Where(x => Rules.GasKey(x.Gas) == gk).Select(x => x.CodeStick), StringComparer.OrdinalIgnoreCase);
                     var news = cur.Where(x => !oldSet.Contains(x.CodeStick)).ToList();
                     var pick = news.Count >= d ? news.Take(d).ToList() : cur.Skip(cur.Count - d).ToList();
                     foreach (var x in pick)
@@ -382,7 +382,7 @@ namespace SGFill
                 {
                     int need = -d;
                     // 1. 備份 Book 裡有、現在 Book 沒有的點位 → 扣那個點位的區域
-                    foreach (var x in oldPts.Where(x => Rules.NormGas(x.Gas) == gk && !curSet.Contains(x.CodeStick)))
+                    foreach (var x in oldPts.Where(x => Rules.GasKey(x.Gas) == gk && !curSet.Contains(x.CodeStick)))
                     {
                         if (need == 0) break;
                         string why; var e = u.Find(x.Area, x.Gas, out why);
@@ -411,7 +411,7 @@ namespace SGFill
                     {
                         var cands = new List<UsageEntry>();
                         foreach (var loc in p.OldLog.Loc.Split(new[] { '\n', ',', '，' }, StringSplitOptions.RemoveEmptyEntries))
-                            cands.AddRange(u.Entries.Where(e => Rules.NormGas(e.Gas) == gk && LocMatches(u, loc.Trim(), e)));
+                            cands.AddRange(u.Entries.Where(e => Rules.GasKey(e.Gas) == gk && LocMatches(u, loc.Trim(), e)));
                         cands = cands.Distinct().ToList();
                         if (cands.Count == 1) { add(cands[0], gasName, cands[0].Area, -need, "扣點 (舊紀錄 Location)"); need = 0; }
                     }
@@ -430,7 +430,7 @@ namespace SGFill
             var gasCount = new List<KeyValuePair<string, int>>();
             foreach (var x in p.Points)
             {
-                int i = gasCount.FindIndex(k => Rules.NormGas(k.Key) == Rules.NormGas(x.Gas));
+                int i = gasCount.FindIndex(k => Rules.GasKey(k.Key) == Rules.GasKey(x.Gas));
                 if (i >= 0) gasCount[i] = new KeyValuePair<string, int>(gasCount[i].Key, gasCount[i].Value + 1);
                 else gasCount.Add(new KeyValuePair<string, int>(x.Gas, 1));
             }
