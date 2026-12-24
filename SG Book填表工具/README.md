@@ -3,7 +3,7 @@
 單一 `.exe` 的 Windows 小工具：讀 TUMs (單線圖) → 篩選找最近點寫入 Book → 依填好的 Book 寫回 使用率 與 TUMs 表單。
 **不需要開 Excel**：直接讀寫 xlsx 檔裡的儲存格 (文字、數字、日期)，其他格式、公式、條件式格式都不動。
 
-目前版本：**1.6.1** (執行檔：`releases/SG Book填表工具/SG Book填表工具.exe`)
+目前版本：**1.6.2** (執行檔：`releases/SG Book填表工具/SG Book填表工具.exe`)
 
 ## 需求
 - Windows 10 / 11 (內建 .NET Framework 4.x，不需安裝)

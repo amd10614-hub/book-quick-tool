@@ -14,7 +14,7 @@ namespace SGFill
 {
     public class MainForm : Form
     {
-        public const string VersionNumber = "1.6.1";
+        public const string VersionNumber = "1.6.2";
         public const string Version = "v" + VersionNumber;
 
         public const string AppName = "SG Book填表工具";
@@ -982,6 +982,14 @@ namespace SGFill
             if (book == null) { Warn("請先拖入 Book。"); return; }
             string t = txtTool.Text.Trim();
             if (t == "") { Warn("請先填 Source /Tool Code。"); return; }
+            if (!Rules.ToolMatchesKind(t, book.Kind))
+            {
+                string ar = Rules.ToolArea(t);
+                string why = ar == "" ? "機台碼太短，看不出區域 (看第 6 碼)" : "機台碼 " + t + " 是「" + ar + "」(第 6 碼 " + char.ToUpperInvariant(t[5]) + ")";
+                SetStatus("機台碼與 Book 區域對不上，沒有篩選：" + t + " ≠ " + Rules.KindName(book.Kind), true);
+                Warn(why + "，跟目前的 " + Rules.KindName(book.Kind) + " 對不上，不篩選。\n\n請確認機台碼，或拖入對應區域的 Book。");
+                return;
+            }
             var rows = book.Rows.Where(r => string.Equals(r.Tool.Trim(), t, StringComparison.OrdinalIgnoreCase)).ToList();
             SetToolColumns();
             lv.BeginUpdate();
