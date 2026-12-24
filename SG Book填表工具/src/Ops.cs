@@ -132,7 +132,7 @@ namespace SGFill
         {
             return b.Rows.Where(r =>
             {
-                if (r.Area == "" || r.Area.ToUpperInvariant() == "NA") return false;
+                if (r.IsGc || r.Area == "" || r.Area.ToUpperInvariant() == "NA") return false;
                 string exp = Rules.ScadaFromArea(r.Area);
                 return exp != "" && !string.Equals(exp, r.Scada, StringComparison.OrdinalIgnoreCase);
             }).ToList();

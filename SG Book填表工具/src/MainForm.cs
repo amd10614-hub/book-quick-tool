@@ -14,7 +14,7 @@ namespace SGFill
 {
     public class MainForm : Form
     {
-        public const string VersionNumber = "1.6.6";
+        public const string VersionNumber = "1.6.7";
         public const string Version = "v" + VersionNumber;
 
         public const string AppName = "SG Book填表工具";
@@ -904,11 +904,31 @@ namespace SGFill
             }
         }
 
+        string gcWarned = "";
+
+        /// <summary>WF6：看 GC Code，不看 VMB，沒有規則 → 不篩選，請向總套確認後在 VMBStick 手動輸入</summary>
+        void GcManual(bool popup)
+        {
+            SetGroupColumns(); shown = new List<VmbGroup>();
+            cbStick.Items.Clear(); cbStick.Text = "";
+            string ex = book.Rows.Where(r => r.IsGc && Rules.GasKey(r.Gas).StartsWith("wf6")).Select(r => r.Code).FirstOrDefault() ?? "FF0833A_10m0";
+            SetStatus("WF6 看 GC Code，沒有規則：請向總套確認後，在 VMBStick 手動輸入 GC Code (例如 " + ex + ")，再按「寫入」");
+            string key = (tums != null ? tums.ToolCode : "") + "#" + tpocIdx;
+            if (popup || gcWarned != key)
+            {
+                gcWarned = key;
+                Info("WF6 要看「GC Code」，不是看 VMB，沒有固定規則，不會自動篩選。\n\n請向總套確認 GC Code，在 VMBStick 手動輸入後按「寫入」：\n  - 只輸入 GC Code (例如 " + ex + ")：寫在 V0\n  - 或輸入 GC Code-點位 (例如 " + ex + "-V0)：寫在指定點位\n\n寫入的位置跟一般點位一樣。");
+            }
+            cbStick.Focus();
+        }
+
         void DoFind(bool userClick)
         {
             if (book == null) { SetStatus("請先拖入 Book", true); if (userClick) Warn("請先拖入 Book。"); return; }
             string tc = txtTool.Text.Trim();
             if (tc.Length >= 6 && !Rules.ToolMatchesKind(tc, book.Kind)) { KindMismatch(tc, userClick); return; }
+            var gtoks = GasTokens();
+            if (gtoks.Count > 0 && gtoks.All(t => Rules.GasKey(t).StartsWith("wf6"))) { GcManual(userClick); return; }
             string sc = cbScada.Text, loc = cbLoc.Text;
             var gas = GasTokens();
             var groups = book.Groups().Where(g =>

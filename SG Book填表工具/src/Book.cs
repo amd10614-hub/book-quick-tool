@@ -12,6 +12,7 @@ namespace SGFill
     public class BookCols
     {
         public int HeaderRow;
+        public int GcCode;   // 「GC Code」(WF6 這類接在 GC 的點位，VMB Code 是 NA)
         public int GasType, Gas, Code, Stick, Port, Area, Scada, Dept, Tool, ToolOld, Chamber, Col, Pipe, Status, SupplyDate,
                    Pressure, Flow, EqK, VDate, Odd, Vendor, ToolLoc;
         public List<int> PipeCols = new List<int>();   // 所有管線長度欄 (表頭含 Stick→Tool)
@@ -24,6 +25,8 @@ namespace SGFill
                       Pipe = "", Status = "", SupplyDate = "", Pressure = "", Flow = "", EqK = "", VDate = "", Odd = "", Vendor = "", ToolLoc = "";
         public Color CodeColor = Color.Black;
         public string CodeStick { get { return Stick == "" ? Code : Code + "-" + Stick; } }
+        /// <summary>這列是 GC 的點位 (Code 取自 GC Code 欄)，不列入閥箱篩選</summary>
+        public bool IsGc;
         /// <summary>V 開頭的 port 禁止當作搬入目標</summary>
         public bool BannedTarget { get { return VPort; } }
         /// <summary>V 開頭的 port (V、VE、VE1、V1…) 不能用</summary>
@@ -142,7 +145,14 @@ namespace SGFill
                 var x = bestSheet.Row(r);
                 if (x == null) continue;
                 string code = x.Get(C.Code).Trim();
-                if (code == "" || code.ToUpperInvariant() == "NA") continue;
+                bool gc = false;
+                if (code == "" || code.ToUpperInvariant() == "NA")
+                {
+                    // VMB Code 是 NA：看 GC Code (WF6 這類)，點位一樣寫在 VMB Stick 欄 (V0 / VE)
+                    string g = C.GcCode > 0 ? x.Get(C.GcCode).Trim() : "";
+                    if (g == "" || g.ToUpperInvariant() == "NA") continue;
+                    code = g; gc = true;
+                }
                 var br = new BookRow
                 {
                     R = r,
@@ -151,7 +161,8 @@ namespace SGFill
                     Col = G(x, C.Col), Pipe = G(x, C.Pipe), Status = G(x, C.Status), SupplyDate = G(x, C.SupplyDate), Pressure = G(x, C.Pressure),
                     Flow = G(x, C.Flow), EqK = G(x, C.EqK), VDate = G(x, C.VDate), Odd = G(x, C.Odd), Vendor = G(x, C.Vendor), ToolLoc = G(x, C.ToolLoc)
                 };
-                br.CodeColor = rd.Styles.Font(x.Style(C.Code)).Color;
+                br.IsGc = gc;
+                br.CodeColor = rd.Styles.Font(x.Style(gc ? C.GcCode : C.Code)).Color;
                 b.Rows.Add(br);
                 if (!b.ByCodeStick.ContainsKey(br.CodeStick)) b.ByCodeStick[br.CodeStick] = br;
             }
@@ -175,6 +186,7 @@ namespace SGFill
                     if (n == "gastype" && c.GasType == 0) c.GasType = i;
                     else if (n == "gasname" && c.Gas == 0) c.Gas = i;
                     else if (n.Contains("vmb") && n.EndsWith("code") && !n.Contains("vdb") && !n.Contains("stick") && c.Code == 0) c.Code = i;
+                    else if (n.EndsWith("gccode") && !n.Contains("n+1") && c.GcCode == 0) c.GcCode = i;
                     else if (n == "vmbstick" && c.Stick == 0) c.Stick = i;
                     else if (n.Contains("portsize") && c.Port == 0) c.Port = i;
                     else if (n == "vmbarea") c.Area = i;
@@ -204,7 +216,7 @@ namespace SGFill
         {
             var d = new Dictionary<string, VmbGroup>();
             var list = new List<VmbGroup>();
-            foreach (var r in Rows)
+            foreach (var r in Rows.Where(x => !x.IsGc))
             {
                 VmbGroup g;
                 if (!d.TryGetValue(r.Code, out g))
@@ -221,8 +233,17 @@ namespace SGFill
         {
             if (string.IsNullOrWhiteSpace(codeStick)) return null;
             BookRow r;
-            if (ByCodeStick.TryGetValue(codeStick.Trim(), out r)) return r;
-            return null;
+            string k = codeStick.Trim();
+            if (ByCodeStick.TryGetValue(k, out r)) return r;
+            var same = Rows.Where(x => string.Equals(x.CodeStick, k, StringComparison.OrdinalIgnoreCase)).ToList();
+            if (same.Count > 0) return same[0];
+            // 只輸入 GC Code (例如 FF0833A_10m0)：寫 V0
+            var gc = Rows.Where(x => x.IsGc && string.Equals(x.Code, k, StringComparison.OrdinalIgnoreCase)).ToList();
+            if (gc.Count == 0) return null;
+            // 只挑 V0 (或沒寫點位的列)；VE 這類不自動挑，要用 GC Code-點位 指定
+            var main = gc.Where(x => x.Stick.Trim() == "" || x.Stick.Trim().ToUpperInvariant() == "V0").ToList();
+            if (main.Count == 0) return null;
+            return main.FirstOrDefault(x => x.Tool.Trim() == "") ?? main[0];
         }
 
         public List<string> ScadaValues() { return Rows.Select(r => r.Scada).Where(s => s != "" && s != "NA").Distinct().OrderBy(s => s).ToList(); }
