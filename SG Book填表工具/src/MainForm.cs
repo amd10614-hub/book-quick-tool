@@ -14,7 +14,7 @@ namespace SGFill
 {
     public class MainForm : Form
     {
-        public const string VersionNumber = "1.6.7";
+        public const string VersionNumber = "1.6.8";
         public const string Version = "v" + VersionNumber;
 
         public const string AppName = "SG Book填表工具";
@@ -45,6 +45,7 @@ namespace SGFill
         RoundButton btnArea, btnFind, btnPrev, btnNext, btnOpen;
         TextBox txtGas, txtCol;
         Label lblTpoc, lblToolArea;
+        TextBox txtPipe; Label lblPipe; RoundInput boxPipe; string pipeAuto = "";
         TextBox txtDept, txtTool, txtChamber, txtMCol, txtEqK, txtP, txtF, txtOdd, txtVDate, txtVendor, txtStatus;
         ComboBox txtSrc, txtDst;
         Label lblSrcInfo, lblDstInfo;
@@ -423,7 +424,7 @@ namespace SGFill
             txtDept = new TextBox(); txtTool = new TextBox { CharacterCasing = CharacterCasing.Upper }; txtChamber = new TextBox(); txtMCol = new TextBox(); txtEqK = new TextBox();
             txtP = new TextBox(); txtF = new TextBox(); txtOdd = new TextBox(); txtVDate = new TextBox { Text = Ops.Today };
             txtVendor = new TextBox { Text = "錸恩帕斯", ReadOnly = true }; txtStatus = new TextBox { Text = "預排" };
-            txtMCol.TextChanged += (s, e) => SyncCol(txtMCol, txtCol);
+            txtMCol.TextChanged += (s, e) => { SyncCol(txtMCol, txtCol); UpdatePipe(); };
             txtOdd.Leave += (s, e) => txtOdd.Text = Rules.NormalizeDate(txtOdd.Text);
             txtVDate.Leave += (s, e) => txtVDate.Text = Rules.NormalizeDate(txtVDate.Text);
             lblToolArea = new Label { AutoSize = true, ForeColor = Theme.Slate, Margin = new Padding(4, 0, 0, 0) };
@@ -449,7 +450,10 @@ namespace SGFill
             chkTee.CheckedChanged += (s, e) => UpdateTee();
             numTee.ValueChanged += (s, e) => UpdateTee();
             numTee.Margin = new Padding(3, 6, 3, 3);
-            tee.Controls.AddRange(new Control[] { chkTee, Lbl("數量"), numTee, teeBoxes });
+            txtPipe = new TextBox { BorderStyle = BorderStyle.None, Dock = DockStyle.Fill, BackColor = Theme.Surface };
+            boxPipe = Box(txtPipe, 80);
+            lblPipe = new Label { AutoSize = true, Margin = new Padding(2, 10, 16, 0), ForeColor = Theme.Slate, Text = "" };
+            tee.Controls.AddRange(new Control[] { Lbl("管長 (M)"), boxPipe, lblPipe, chkTee, Lbl("數量"), numTee, teeBoxes });
             grid.Controls.Add(tee, 0, 2);
             grid.SetColumnSpan(tee, 5);
             var gridCard = new RoundPanel { Dock = DockStyle.Fill, Radius = 14, Padding = new Padding(10, 8, 10, 8), Margin = new Padding(3, 6, 3, 4), Height = 10 };
@@ -461,7 +465,7 @@ namespace SGFill
             // 4. VMBStick 列
             var f4 = new FlowLayoutPanel { AutoSize = true, Dock = DockStyle.Fill, WrapContents = true, Margin = new Padding(0, 4, 0, 0) };
             cbStick = new FlatCombo { Width = 300, DropDownStyle = ComboBoxStyle.DropDown, AutoCompleteMode = AutoCompleteMode.SuggestAppend, AutoCompleteSource = AutoCompleteSource.ListItems };
-            cbStick.TextChanged += (s, e) => MatchGroupToStick();
+            cbStick.TextChanged += (s, e) => { MatchGroupToStick(); UpdatePipe(); };
             btnOpen = Btn("打開檔案", (s, e) => OpenBook());
             btnOpen.Visible = false;
             f4.Controls.AddRange(new Control[] {
@@ -1000,6 +1004,26 @@ namespace SGFill
         }
 
         // ---------------------------------------------------------------- 寫入
+        /// <summary>管長欄：能自動算就帶入 (使用者改過就不蓋掉)；算不出來 (WF6 的 GC、無法辨識的點位) → 空白，提示手動填</summary>
+        void UpdatePipe()
+        {
+            if (txtPipe == null) return;
+            var row = book != null ? book.Find(cbStick.Text) : null;
+            int? p = row != null ? Rules.PipeLengthFor(txtMCol.Text.Trim(), row.Code) : null;
+            string auto = p.HasValue ? p.Value.ToString() : "";
+            string cur = txtPipe.Text.Trim();
+            if (cur == "" || cur == pipeAuto) txtPipe.Text = auto;   // 沒手動改過才更新
+            pipeAuto = auto;
+            if (row == null && cbStick.Text.Trim() == "") { lblPipe.Text = ""; boxPipe.Border = Theme.SandDark; }
+            else if (p.HasValue) { lblPipe.Text = txtPipe.Text.Trim() == auto ? "自動計算" : "手動 (自動為 " + auto + ")"; lblPipe.ForeColor = Theme.Slate; boxPipe.Border = Theme.SandDark; }
+            else
+            {
+                lblPipe.Text = row == null ? "無法辨識點位，請手動填" : (txtMCol.Text.Trim() == "" ? "沒有機台柱位，請手動填" : "無法自動計算，請手動填");
+                lblPipe.ForeColor = Theme.Rose; boxPipe.Border = Theme.Rose;
+            }
+            boxPipe.Invalidate();
+        }
+
         BookModel.Fill CollectFill(BookRow target, out string pipeNote)
         {
             var f = new BookModel.Fill
@@ -1009,8 +1033,17 @@ namespace SGFill
                 VDate = Rules.NormalizeDate(txtVDate.Text), Vendor = "錸恩帕斯", Odd = Rules.NormalizeDate(txtOdd.Text), Status = txtStatus.Text.Trim()
             };
             var p = Rules.PipeLengthFor(f.Col, target.Code);
-            pipeNote = p.HasValue ? "" : "管線長度無法計算 (柱位或氣源點沒有柱號)，不填";
-            f.Pipe = p.HasValue ? p.Value.ToString() : "";
+            string manual = txtPipe != null ? txtPipe.Text.Trim() : "";
+            if (manual != "")
+            {
+                f.Pipe = manual;
+                pipeNote = p.HasValue && p.Value.ToString() == manual ? "" : "管長手動填 " + manual + "M";
+            }
+            else
+            {
+                pipeNote = p.HasValue ? "" : "管線長度無法計算，也沒有手動填，不填";
+                f.Pipe = p.HasValue ? p.Value.ToString() : "";
+            }
             return f;
         }
 
@@ -1038,6 +1071,10 @@ namespace SGFill
             var row = book.Find(cbStick.Text);
             if (row == null) { Warn("找不到 VMBStick：" + cbStick.Text + "\n請從清單選閥箱，或輸入 Code-Stick (例如 A3VB0935CADP_170f0-S8)。"); return; }
             if (NoPlanBlock(row)) return;
+            string pm = txtPipe.Text.Trim(); double pd;
+            if (pm != "" && !double.TryParse(pm, out pd)) { Warn("管長請填數字 (單位 M)：" + pm); return; }
+            if (pm == "" && !Rules.PipeLengthFor(txtMCol.Text.Trim(), row.Code).HasValue &&
+                !Ask("管長無法自動計算 (" + row.CodeStick + ")，管長欄也是空白。\n\n確認不填管長？\n(要填的話按「取消」，在「管長 (M)」欄填入後再寫入)")) return;
             string pipeNote;
             var f = CollectFill(row, out pipeNote);
             var names = BookModel.FillNames;
@@ -1053,6 +1090,7 @@ namespace SGFill
             if (!row.EmptyStatus && !Ask("警告：" + row.CodeStick + " 的 Supply Status 是「" + row.Status + "」，不是「空」。\n確定要寫入？", true)) return;
             RunBusy("寫入 " + row.CodeStick, () => Ops.WriteRow(book, row, f), () =>
             {
+                txtPipe.Text = ""; pipeAuto = "";   // 手動管長只用一次
                 string msg = "已寫入 " + row.CodeStick + " ← " + f.Tool + " " + f.Chamber + (f.Pipe != "" ? "，管長 " + f.Pipe + "M" : "") + (pipeNote != "" ? "  (" + pipeNote + ")" : "");
                 string next = "";
                 bool lastPort = false;
