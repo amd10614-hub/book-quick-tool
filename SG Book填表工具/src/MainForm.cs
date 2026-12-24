@@ -14,7 +14,7 @@ namespace SGFill
 {
     public class MainForm : Form
     {
-        public const string VersionNumber = "1.6.4";
+        public const string VersionNumber = "1.6.5";
         public const string Version = "v" + VersionNumber;
 
         public const string AppName = "SG Book填表工具";
@@ -876,8 +876,9 @@ namespace SGFill
             {
                 var it = new ListViewItem(g.Code) { UseItemStyleForSubItems = false, Tag = g };
                 it.ForeColor = g.First.CodeColor;
-                var tools = g.Rows.Select(r => r.Tool.Trim()).Where(t => t != "").Distinct(StringComparer.OrdinalIgnoreCase).ToList();
-                it.SubItems.Add(tools.Count == 0 ? "空" : string.Join("、", tools));
+                string np = g.NoPlanText;
+                var si = it.SubItems.Add(np != "" ? np : "空");
+                if (np != "") si.ForeColor = Theme.Rose;
                 it.SubItems.Add(g.Diff.HasValue ? "差" + g.Diff.Value : "");
                 it.SubItems.Add(g.FreeText);
                 it.SubItems.Add(g.Used + "/" + g.Rows.Count);

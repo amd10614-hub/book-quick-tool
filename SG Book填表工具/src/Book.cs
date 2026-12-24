@@ -41,6 +41,23 @@ namespace SGFill
         public ColPos Pos;
         public int? Diff;
         public BookRow First { get { return Rows[0]; } }
+        /// <summary>
+        /// S1~S10 的 Source/Tool Code 有「請勿排點」(含「請勿排點(萊恩)」這類) → 回傳那段文字；
+        /// 空白格 1~3 個當作 Book 誤刪，忽略；空白超過 3 個或沒有「請勿排點」→ ""
+        /// </summary>
+        public string NoPlanText
+        {
+            get
+            {
+                var s = Rows.Where(r => System.Text.RegularExpressions.Regex.IsMatch(r.Stick.Trim(), @"^[Ss](10|[1-9])$")).ToList();
+                var no = s.Where(r => r.Tool.Contains("請勿排點")).ToList();
+                if (no.Count == 0) return "";
+                int blank = s.Count(r => r.Tool.Trim() == "");
+                if (blank > 3) return "";
+                return no.GroupBy(r => r.Tool.Trim()).OrderByDescending(x => x.Count()).First().Key;
+            }
+        }
+
         /// <summary>空的點位，依選點優先順序：A1A2 從 S1 往 S10；A3、A3-2 從 S10 往 S1</summary>
         public List<BookRow> Free { get { return StickOrder(Rows.Where(r => r.Available), Kind != BookKind.A1A2); } }
 
