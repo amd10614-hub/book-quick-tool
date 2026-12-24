@@ -14,7 +14,7 @@ namespace SGFill
 {
     public class MainForm : Form
     {
-        public const string VersionNumber = "1.6.0";
+        public const string VersionNumber = "1.6.1";
         public const string Version = "v" + VersionNumber;
 
         public const string AppName = "SG Book填表工具";
@@ -521,6 +521,7 @@ namespace SGFill
             lv.Items.Clear(); lv.Columns.Clear();
             lv.CheckBoxes = true;
             lv.Columns.Add("[VMB][Submain]Code-Stick", 290);
+            lv.Columns.Add("差值", 70);
             lv.Columns.Add("Tool Chamber", 130);
             lv.Columns.Add("機台柱位", 80);
             lv.Columns.Add("Supply Status", 100);
@@ -988,12 +989,25 @@ namespace SGFill
             {
                 var it = new ListViewItem(r.CodeStick) { UseItemStyleForSubItems = false, Tag = r };
                 it.ForeColor = r.CodeColor;
+                it.SubItems.Add(DiffText(r));
                 it.SubItems.Add(r.Chamber); it.SubItems.Add(r.Col); it.SubItems.Add(r.Status);
                 it.SubItems.Add(r.Gas); it.SubItems.Add(r.Area); it.SubItems.Add(r.Scada);
                 lv.Items.Add(it);
             }
             lv.EndUpdate();
             SetStatus("機台 " + t + " 在 Book 共 " + rows.Count + " 列");
+        }
+
+        /// <summary>機台柱位 (這列的機台柱位，沒有就用篩選列的柱位) 到閥箱的差值</summary>
+        string DiffText(BookRow r)
+        {
+            var m = Rules.ParseMachine(r.Col);
+            if (!(m.Valid && m.HasNum)) m = Rules.ParseMachine(txtCol.Text);
+            if (!(m.Valid && m.HasNum)) return "";
+            var pos = Rules.ParseSource(r.Code);
+            int? d = null;
+            try { d = Rules.Distance(m, pos); } catch { }
+            return d.HasValue ? "差" + d.Value : "";
         }
 
         string PointInfo(string codeStick)
