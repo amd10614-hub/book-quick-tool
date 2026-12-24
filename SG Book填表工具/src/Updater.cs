@@ -72,7 +72,7 @@ namespace SGFill
                 using (var wc = Client()) wc.DownloadFile(ExeUrl + "?t=" + DateTime.Now.Ticks, tmp);
                 byte[] head = new byte[2];
                 using (var fs = File.OpenRead(tmp)) { if (fs.Length < 50000 || fs.Read(head, 0, 2) != 2 || head[0] != 'M' || head[1] != 'Z') throw new Exception("下載的檔案不是程式檔"); }
-                if (info.Sha.Length == 64)
+                if (info.Sha.Length != 64) throw new Exception("版本檔沒有 SHA-256，無法核對檔案，已停止更新");
                 {
                     string got;
                     using (var sha = SHA256.Create()) using (var fs = File.OpenRead(tmp)) got = BitConverter.ToString(sha.ComputeHash(fs)).Replace("-", "").ToLowerInvariant();
