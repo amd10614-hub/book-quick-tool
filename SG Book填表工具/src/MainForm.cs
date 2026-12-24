@@ -14,7 +14,7 @@ namespace SGFill
 {
     public class MainForm : Form
     {
-        public const string VersionNumber = "1.6.2";
+        public const string VersionNumber = "1.6.3";
         public const string Version = "v" + VersionNumber;
 
         public const string AppName = "SG Book填表工具";
@@ -703,6 +703,14 @@ namespace SGFill
             if (tums.Col != "") txtCol.Text = tums.Col;   // 圖框的柱位 (機台柱位會同步)
             tpocIdx = tums.Groups.Count > 0 ? 0 : -1;
             ApplyPoint();
+            if (book != null && !Rules.ToolMatchesKind(tums.ToolCode, book.Kind))
+            {
+                // 機台碼跟 Book 區域對不上：不自動選篩選條件、不篩選，跳警告
+                syncing = true; cbScada.SelectedItem = ""; cbLoc.SelectedItem = ""; syncing = false;
+                areaSel.Clear(); UpdateAreaButton();
+                KindMismatch(tums.ToolCode, true);
+                return;
+            }
             if (book != null)
             {
                 var auto = Ops.AutoSelect(book, tums);
@@ -821,9 +829,27 @@ namespace SGFill
             return txtGas.Text.Split(new[] { ' ', ',', '，', ';', '、' }, StringSplitOptions.RemoveEmptyEntries).ToList();
         }
 
+        string kindWarned = "";
+
+        /// <summary>機台碼與 Book 區域對不上：清空清單、狀態列寫原因；popup = 跳警告視窗 (同一個機台碼自動篩選只跳一次)</summary>
+        void KindMismatch(string tool, bool popup)
+        {
+            string ar = Rules.ToolArea(tool);
+            SetGroupColumns(); shown = new List<VmbGroup>();
+            SetStatus("機台碼與 Book 區域對不上，沒有篩選：" + tool + " (" + (ar == "" ? "看不出區域" : ar) + ") ≠ " + Rules.KindName(book.Kind), true);
+            if (popup || !string.Equals(kindWarned, tool, StringComparison.OrdinalIgnoreCase))
+            {
+                kindWarned = tool;
+                string why = ar == "" ? "機台碼 " + tool + " 看不出區域 (看第 6 碼)" : "機台碼 " + tool + " 是「" + ar + "」(第 6 碼 " + char.ToUpperInvariant(tool.Trim()[5]) + ")";
+                Warn(why + "，跟目前的 " + Rules.KindName(book.Kind) + " 對不上，不篩選。\n\n請確認機台碼，或拖入對應區域的 Book。");
+            }
+        }
+
         void DoFind(bool userClick)
         {
             if (book == null) { SetStatus("請先拖入 Book", true); if (userClick) Warn("請先拖入 Book。"); return; }
+            string tc = txtTool.Text.Trim();
+            if (tc.Length >= 6 && !Rules.ToolMatchesKind(tc, book.Kind)) { KindMismatch(tc, userClick); return; }
             string sc = cbScada.Text, loc = cbLoc.Text;
             var gas = GasTokens();
             var groups = book.Groups().Where(g =>
@@ -861,7 +887,7 @@ namespace SGFill
             else { cbStick.Items.Clear(); cbStick.Text = ""; }
             if (!colOk)
             {
-                SetStatus("柱位沒有填!  共 " + groups.Count + " 個閥箱 (未排序)，請手動填柱位 (例如 6/t、6.5/f、65f0)", true);
+                SetStatus("柱位沒有填!  共 " + groups.Count + " 個閥箱 (沒有差值，先依剩餘點位少的排)，請手動填柱位 (例如 6/t、6.5/f、65f0)", true);
                 if (userClick) Warn("柱位沒有填!\n請手動填 (例如 6/t、6.5/f、65f0)。");
             }
             else SetStatus("篩選結果 " + groups.Count + " 個閥箱，依差值排序 (柱位 " + m + ")");
@@ -982,14 +1008,7 @@ namespace SGFill
             if (book == null) { Warn("請先拖入 Book。"); return; }
             string t = txtTool.Text.Trim();
             if (t == "") { Warn("請先填 Source /Tool Code。"); return; }
-            if (!Rules.ToolMatchesKind(t, book.Kind))
-            {
-                string ar = Rules.ToolArea(t);
-                string why = ar == "" ? "機台碼太短，看不出區域 (看第 6 碼)" : "機台碼 " + t + " 是「" + ar + "」(第 6 碼 " + char.ToUpperInvariant(t[5]) + ")";
-                SetStatus("機台碼與 Book 區域對不上，沒有篩選：" + t + " ≠ " + Rules.KindName(book.Kind), true);
-                Warn(why + "，跟目前的 " + Rules.KindName(book.Kind) + " 對不上，不篩選。\n\n請確認機台碼，或拖入對應區域的 Book。");
-                return;
-            }
+            if (!Rules.ToolMatchesKind(t, book.Kind)) { KindMismatch(t, true); return; }
             var rows = book.Rows.Where(r => string.Equals(r.Tool.Trim(), t, StringComparison.OrdinalIgnoreCase)).ToList();
             SetToolColumns();
             lv.BeginUpdate();
