@@ -14,7 +14,7 @@ namespace SGFill
 {
     public class MainForm : Form
     {
-        public const string VersionNumber = "1.6.3";
+        public const string VersionNumber = "1.6.4";
         public const string Version = "v" + VersionNumber;
 
         public const string AppName = "SG Book填表工具";
@@ -26,6 +26,7 @@ namespace SGFill
         UsageFile usage;
         SuppliedList supplied;
         int tpocIdx = -1;
+        HashSet<int> portDone = new HashSet<int>();   // 這份 TUMs 已寫入的 PORT (索引)
         bool toolMode;
         bool busy;
         bool syncing;
@@ -352,7 +353,7 @@ namespace SGFill
             f2l.Controls.Add(new Label { Text = "另固定篩 Supply Status =「空」(空白也算)", AutoSize = true, ForeColor = Theme.Muted, Margin = new Padding(8, 9, 12, 0) });
             btnPrev = Btn("", (s, e) => StepTpoc(-1)); btnNext = Btn("", (s, e) => StepTpoc(1));
             btnPrev.Glyph = -1; btnNext.Glyph = 1;
-            lblTpoc = new Label { Text = "TPOC：-", AutoSize = true, Margin = new Padding(2, 10, 2, 0), ForeColor = Theme.Slate, Font = new Font(Font, FontStyle.Bold) };
+            lblTpoc = new Label { Text = "PORT：-", AutoSize = true, Margin = new Padding(2, 10, 2, 0), ForeColor = Theme.Slate, Font = new Font(Font, FontStyle.Bold) };
             f2l.Controls.AddRange(new Control[] { btnPrev, lblTpoc, btnNext });
             f2.Controls.Add(f2l, 0, 0);
             btnFind = Btn("篩選並找最近點", (s, e) => DoFind(true), BtnKind.Primary);
@@ -503,6 +504,7 @@ namespace SGFill
             lv.Items.Clear(); lv.Columns.Clear();
             lv.CheckBoxes = false;
             lv.Columns.Add("[VMB][Submain]Code", 260);
+            lv.Columns.Add("Source/Tool Code", 200);
             lv.Columns.Add("差值", 70);
             lv.Columns.Add("剩餘點位", 170);
             lv.Columns.Add("已用", 70);
@@ -652,7 +654,7 @@ namespace SGFill
                 SetCard(cardTums, path);
                 ApplyTums(true);
                 if (book == null || tums.Col != "")
-                    SetStatus("TUMs 讀入：" + tums.ToolCode + "，" + tums.Groups.Count + " 組 TPOC" + (tums.Col != "" ? "，柱位 " + tums.Col : "") + (tums.Floor != "" ? "，樓層 " + tums.Floor : ""));
+                    SetStatus("TUMs 讀入：" + tums.ToolCode + "，" + tums.Groups.Count + " 個 PORT" + (tums.Col != "" ? "，柱位 " + tums.Col : "") + (tums.Floor != "" ? "，樓層 " + tums.Floor : ""));
             });
         }
 
@@ -702,6 +704,7 @@ namespace SGFill
             txtOdd.Text = tums.Odd;
             if (tums.Col != "") txtCol.Text = tums.Col;   // 圖框的柱位 (機台柱位會同步)
             tpocIdx = tums.Groups.Count > 0 ? 0 : -1;
+            portDone.Clear();
             ApplyPoint();
             if (book != null && !Rules.ToolMatchesKind(tums.ToolCode, book.Kind))
             {
@@ -738,8 +741,8 @@ namespace SGFill
         void ApplyPoint(bool announce = true)
         {
             var g = CurrentGroup();
-            if (g == null) { lblTpoc.Text = "TPOC：-"; return; }
-            lblTpoc.Text = "TPOC " + (tpocIdx + 1) + "/" + tums.Groups.Count + "：" + g.Gas + "  " + g.Chamber;
+            if (g == null) { lblTpoc.Text = "PORT：-"; return; }
+            lblTpoc.Text = "PORT " + (tpocIdx + 1) + "/" + tums.Groups.Count + "：" + g.Gas + "  " + g.Chamber;
             var bookGases = book != null ? new HashSet<string>(book.Rows.Select(r => r.Gas)) : new HashSet<string>();
             txtGas.Text = Rules.BookGasName(g.Gas, bookGases);
             txtP.Text = g.Pressure;
@@ -873,6 +876,8 @@ namespace SGFill
             {
                 var it = new ListViewItem(g.Code) { UseItemStyleForSubItems = false, Tag = g };
                 it.ForeColor = g.First.CodeColor;
+                var tools = g.Rows.Select(r => r.Tool.Trim()).Where(t => t != "").Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+                it.SubItems.Add(tools.Count == 0 ? "空" : string.Join("、", tools));
                 it.SubItems.Add(g.Diff.HasValue ? "差" + g.Diff.Value : "");
                 it.SubItems.Add(g.FreeText);
                 it.SubItems.Add(g.Used + "/" + g.Rows.Count);
@@ -961,8 +966,11 @@ namespace SGFill
             {
                 string msg = "已寫入 " + row.CodeStick + " ← " + f.Tool + " " + f.Chamber + (f.Pipe != "" ? "，管長 " + f.Pipe + "M" : "") + (pipeNote != "" ? "  (" + pipeNote + ")" : "");
                 string next = "";
+                bool lastPort = false;
                 if (tums != null && tpocIdx >= 0)
                 {
+                    portDone.Add(tpocIdx);
+                    lastPort = tpocIdx == tums.Groups.Count - 1;
                     if (tpocIdx < tums.Groups.Count - 1)
                     {
                         var prevGas = CurrentGroup().Gas;
@@ -970,7 +978,7 @@ namespace SGFill
                         ApplyPoint(false);
                         var g = CurrentGroup();
                         next = Rules.NormGas(prevGas) == Rules.NormGas(g.Gas)
-                            ? "；Tool Chamber 已換成下一個 TPOC：" + g.Chamber + " (此氣體第 " + g.IndexInGas + "/" + g.CountInGas + " 組)"
+                            ? "；Tool Chamber 已換成下一個 PORT：" + g.Chamber + " (此氣體第 " + g.IndexInGas + "/" + g.CountInGas + " 組)"
                             : "；" + prevGas + " 全部組都寫完，換下一種氣體：" + g.Gas + " " + g.Chamber;
                     }
                     else next = "；全部氣體都寫完了 ✓";
@@ -978,6 +986,17 @@ namespace SGFill
                 FillMoveLists();
                 if (toolMode) ToolFilter(); else DoFind(false);
                 SetStatus(msg + next);
+                if (lastPort)
+                {
+                    int total = tums.Groups.Count;
+                    var miss = Enumerable.Range(0, total).Where(i => !portDone.Contains(i)).ToList();
+                    if (miss.Count == 0)
+                        Info("已全部填入完成 ✓\n\n" + tums.ToolCode + " 共 " + total + " 個 PORT (" + total + "/" + total + ") 都已寫入 Book。\n下一步：到「點位 / 表單」頁寫入表單、使用率與 Mail。");
+                    else
+                        Warn("已寫到最後一個 PORT (" + total + "/" + total + ")，但還有 " + miss.Count + " 個 PORT 沒寫入：\n" +
+                             string.Join("\n", miss.Select(i => "PORT " + (i + 1) + "：" + tums.Groups[i].Gas + "  " + tums.Groups[i].Chamber)) +
+                             "\n\n用 PORT 旁邊的左右鍵切回去補寫。");
+                }
             });
         }
 
@@ -1173,7 +1192,7 @@ namespace SGFill
             root.Controls.Add(mid, 0, 1);
 
             lvForm = new ListView { Dock = DockStyle.Fill, View = View.Details, FullRowSelect = true, GridLines = false };
-            foreach (var c in new[] { "GAS Name|130", "[VMB][Submain]Code-Stick|250", "VMB Area|120", "使用率 位置|150", "已使用|70", "使用率|200", "TUMs TPOC|190", "TUMs|240" })
+            foreach (var c in new[] { "GAS Name|130", "[VMB][Submain]Code-Stick|250", "VMB Area|120", "使用率 位置|150", "已使用|70", "使用率|200", "TUMs PORT|190", "TUMs|240" })
             {
                 var p = c.Split('|'); lvForm.Columns.Add(p[0], int.Parse(p[1]));
             }
