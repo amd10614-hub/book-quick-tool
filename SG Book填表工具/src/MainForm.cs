@@ -14,7 +14,7 @@ namespace SGFill
 {
     public class MainForm : Form
     {
-        public const string VersionNumber = "1.7.0";
+        public const string VersionNumber = "1.7.1";
         public const string Version = "v" + VersionNumber;
 
         public const string AppName = "SG Book填表工具";
@@ -31,7 +31,7 @@ namespace SGFill
         bool busy;
         bool syncing;
         List<VmbGroup> shown = new List<VmbGroup>();
-        HashSet<string> areaSel = new HashSet<string>();
+        HashSet<string> areaSel = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
         Panel tabsHost, current;
         Panel pgMain, pgForm, pgInfo;
@@ -1002,7 +1002,7 @@ namespace SGFill
                 if (sc != "" && !string.Equals(f.Scada, sc, StringComparison.OrdinalIgnoreCase)) return false;
                 if (areaSel.Count > 0 && !areaSel.Contains(f.Area)) return false;
                 if (gas.Count > 0 && !gas.Any(t => Rules.GasMatch(f.Gas, t))) return false;
-                if (loc != "" && book.C.ToolLoc > 0 && !g.Rows.Any(r => r.ToolLoc == loc)) return false;
+                if (loc != "" && book.C.ToolLoc > 0 && !g.Rows.Any(r => string.Equals(r.ToolLoc, loc, StringComparison.OrdinalIgnoreCase))) return false;
                 return g.Rows.Any(r => r.Available);
             }).ToList();
             var m = Rules.ParseMachine(txtCol.Text);

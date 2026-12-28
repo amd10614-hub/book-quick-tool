@@ -246,11 +246,19 @@ namespace SGFill
             return main.FirstOrDefault(x => x.Tool.Trim() == "") ?? main[0];
         }
 
-        public List<string> ScadaValues() { return Rows.Select(r => r.Scada).Where(s => s != "" && s != "NA").Distinct().OrderBy(s => s).ToList(); }
-        public List<string> ToolLocValues() { return C.ToolLoc > 0 ? Rows.Select(r => r.ToolLoc).Where(s => s != "").Distinct().OrderBy(s => s).ToList() : new List<string>(); }
+        /// <summary>下拉選單的值：大小寫不同 (3f / 3F) 當同一個，用出現最多的寫法</summary>
+        static List<string> Values(IEnumerable<string> src)
+        {
+            return src.Where(v => v != "" && !string.Equals(v, "NA", StringComparison.OrdinalIgnoreCase))
+                      .GroupBy(v => v, StringComparer.OrdinalIgnoreCase)
+                      .Select(g => g.GroupBy(v => v).OrderByDescending(x => x.Count()).First().Key)
+                      .OrderBy(v => v, StringComparer.OrdinalIgnoreCase).ToList();
+        }
+        public List<string> ScadaValues() { return Values(Rows.Select(r => r.Scada)); }
+        public List<string> ToolLocValues() { return C.ToolLoc > 0 ? Values(Rows.Select(r => r.ToolLoc)) : new List<string>(); }
         public List<string> AreaValues(string scada)
         {
-            return Rows.Where(r => scada == "" || r.Scada == scada).Select(r => r.Area).Where(s => s != "" && s != "NA").Distinct().OrderBy(s => s).ToList();
+            return Values(Rows.Where(r => scada == "" || string.Equals(r.Scada, scada, StringComparison.OrdinalIgnoreCase)).Select(r => r.Area));
         }
 
         // ---- 寫入欄位 (自動填寫會填的欄位)
