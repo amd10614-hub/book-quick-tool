@@ -14,7 +14,7 @@ namespace SGFill
 {
     public class MainForm : Form
     {
-        public const string VersionNumber = "1.6.8";
+        public const string VersionNumber = "1.6.9";
         public const string Version = "v" + VersionNumber;
 
         public const string AppName = "SG Book填表工具";
@@ -120,6 +120,7 @@ namespace SGFill
             topRight = new FlowLayoutPanel { AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink, BackColor = Theme.Bg, WrapContents = false, Margin = Padding.Empty };
             topRight.Controls.Add(Btn("檢查 Area", (s, e) => CheckArea()));
             topRight.Controls.Add(Btn("檢查已移除機台", (s, e) => CheckRemoved()));
+            topRight.Controls.Add(Btn("回饋", (s, e) => SendFeedback()));
             header.Controls.Add(tabFlow, 0, 0);
             header.Controls.Add(topRight, 1, 0);
             Controls.Add(tabsHost);
@@ -256,8 +257,38 @@ namespace SGFill
             finally { updating = false; }
         }
 
+        readonly List<string> statusLog = new List<string>();
+
+        /// <summary>回饋：截目前畫面 + 程式狀態，存到共用資料夾</summary>
+        void SendFeedback()
+        {
+            Bitmap shot = null;
+            try { shot = new Bitmap(Width, Height); DrawToBitmap(shot, new Rectangle(0, 0, Width, Height)); } catch { shot = null; }
+            try { Feedback.Show(this, FeedbackState, shot); }
+            finally { if (shot != null) shot.Dispose(); }
+        }
+
+        string FeedbackState()
+        {
+            var sb = new StringBuilder();
+            sb.AppendLine("版本：" + Version + "　時間：" + DateTime.Now.ToString("yyyy/MM/dd HH:mm:ss"));
+            sb.AppendLine("使用者：" + Environment.UserName + "　電腦：" + Environment.MachineName + "　Windows：" + Environment.OSVersion.Version);
+            sb.AppendLine("程式位置：" + Application.ExecutablePath);
+            sb.AppendLine("TUMs：" + (tums != null ? Path.GetFileName(tums.Path) + " (" + tums.ToolCode + ")" : "-"));
+            sb.AppendLine("Book：" + (book != null ? Path.GetFileName(book.Path) + " (" + Rules.KindName(book.Kind) + ")" : "-"));
+            sb.AppendLine("使用率：" + (usage != null ? Path.GetFileName(usage.Path) : "-"));
+            sb.AppendLine("頁面：" + (pgForm.Visible ? "點位 / 表單" : pgInfo.Visible ? "更新資訊" : "篩選填寫"));
+            sb.AppendLine("篩選：Scada=" + cbScada.Text + "　Tool Location=" + cbLoc.Text + "　VMB Area=" + string.Join("/", areaSel) + "　GAS=" + txtGas.Text + "　柱位=" + txtCol.Text);
+            sb.AppendLine("填寫：Tool Code=" + txtTool.Text + "　Chamber=" + txtChamber.Text + "　機台柱位=" + txtMCol.Text + "　VMBStick=" + cbStick.Text + "　管長=" + txtPipe.Text + "　" + lblTpoc.Text);
+            sb.AppendLine("最近的狀態列訊息：");
+            foreach (var l in statusLog.Skip(Math.Max(0, statusLog.Count - 20))) sb.AppendLine("  " + l);
+            return sb.ToString();
+        }
+
         void SetStatus(string s, bool err = false)
         {
+            statusLog.Add(DateTime.Now.ToString("HH:mm:ss") + (err ? " [!] " : " ") + s);
+            if (statusLog.Count > 100) statusLog.RemoveAt(0);
             status.Text = s;
             status.ForeColor = err ? Theme.Mix(Theme.Rose, Color.White, 0.35) : Theme.Sand;
         }
