@@ -33,16 +33,24 @@ jobs:
           SHA: ${{ steps.v.outputs.sha }}
         run: |
           tag="SG-v$VER"
-          if gh release view "$tag" >/dev/null 2>&1; then
-            echo "$tag 已存在，跳過"; exit 0
-          fi
           exe="releases/SG Book填表工具/SG Book填表工具.exe"
           got=$(sha256sum "$exe" | cut -c1-64)
           if [ -n "$SHA" ] && [ "$got" != "$SHA" ]; then
             echo "exe 的 SHA-256 ($got) 跟 versionSG.txt ($SHA) 不符，不建立"; exit 1
           fi
+          # GitHub 附件檔名會去掉中文 → 用英文檔名，標籤顯示中文
+          cp "$exe" SG-Book-Tool.exe
+          asset="SG-Book-Tool.exe#SG Book填表工具.exe (v$VER)"
+          if gh release view "$tag" >/dev/null 2>&1; then
+            echo "$tag 已存在：更新附件"
+            gh release upload "$tag" "$asset" --clobber
+            for old in $(gh release view "$tag" --json assets --jq '.assets[].name' | grep -v '^SG-Book-Tool.exe$' || true); do
+              gh release delete-asset "$tag" "$old" -y
+            done
+            exit 0
+          fi
           cat > notes.md <<NOTES
-          下載 SG Book填表工具.exe，直接取代舊檔即可 (需要 .NET Framework 4.5 以上，Windows 10/11 內建)。
+          下載 SG-Book-Tool.exe，改名成「SG Book填表工具.exe」取代舊檔即可 (需要 .NET Framework 4.5 以上，Windows 10/11 內建)。
           已經是 1.6.6 以後的版本，開啟時會自動提示更新。
 
           原始碼與說明：sg-book-tool 分支的「SG Book填表工具」資料夾。
@@ -50,7 +58,7 @@ jobs:
           SHA-256: $got
           NOTES
           sed -i 's/^          //' notes.md
-          gh release create "$tag" "$exe" \
+          gh release create "$tag" "$asset" \
             --target "$GITHUB_SHA" \
             --title "SG Book填表工具 v$VER" \
             --notes-file notes.md \
