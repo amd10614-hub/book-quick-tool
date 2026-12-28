@@ -1,0 +1,57 @@
+name: SG Book填表工具 Release
+
+# sg-book-tool 分支的 versionSG.txt 改變時，自動建立 Release「SG-v版本」並附上 exe
+on:
+  push:
+    branches: [sg-book-tool]
+    paths:
+      - versionSG.txt
+      - .github/workflows/sg-release.yml
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: 讀版本
+        id: v
+        run: |
+          ver=$(head -n1 versionSG.txt | tr -d '\r' | xargs)
+          sha=$(grep -i '^sha256:' versionSG.txt | head -n1 | cut -d: -f2 | tr -d '\r ' )
+          echo "ver=$ver" >> "$GITHUB_OUTPUT"
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+
+      - name: 建立 Release (已存在就跳過)
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VER: ${{ steps.v.outputs.ver }}
+          SHA: ${{ steps.v.outputs.sha }}
+        run: |
+          tag="SG-v$VER"
+          if gh release view "$tag" >/dev/null 2>&1; then
+            echo "$tag 已存在，跳過"; exit 0
+          fi
+          exe="releases/SG Book填表工具/SG Book填表工具.exe"
+          got=$(sha256sum "$exe" | cut -c1-64)
+          if [ -n "$SHA" ] && [ "$got" != "$SHA" ]; then
+            echo "exe 的 SHA-256 ($got) 跟 versionSG.txt ($SHA) 不符，不建立"; exit 1
+          fi
+          cat > notes.md <<NOTES
+          下載 SG Book填表工具.exe，直接取代舊檔即可 (需要 .NET Framework 4.5 以上，Windows 10/11 內建)。
+          已經是 1.6.6 以後的版本，開啟時會自動提示更新。
+
+          原始碼與說明：sg-book-tool 分支的「SG Book填表工具」資料夾。
+
+          SHA-256: $got
+          NOTES
+          sed -i 's/^          //' notes.md
+          gh release create "$tag" "$exe" \
+            --target "$GITHUB_SHA" \
+            --title "SG Book填表工具 v$VER" \
+            --notes-file notes.md \
+            --latest=false
