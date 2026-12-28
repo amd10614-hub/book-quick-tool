@@ -14,7 +14,7 @@ namespace SGFill
 {
     public class MainForm : Form
     {
-        public const string VersionNumber = "1.6.9";
+        public const string VersionNumber = "1.7.0";
         public const string Version = "v" + VersionNumber;
 
         public const string AppName = "SG Book填表工具";
@@ -128,6 +128,7 @@ namespace SGFill
             Controls.Add(ss);
             Shown += (s, e) =>
             {
+                LoadSavedRecipients();
                 if (startFiles != null && startFiles.Length > 0) DropMany(startFiles.Where(File.Exists).ToArray());
                 Updater.CleanupOld();
                 CheckUpdate(false);
@@ -650,6 +651,12 @@ namespace SGFill
         List<string> mailTo, mailCc;
         string mailListName;
 
+        /// <summary>上次拖入的收件者名單，存在這台電腦的使用者資料夾 (不進 exe、不上 GitHub)</summary>
+        static string SavedRecipients
+        {
+            get { return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), AppName, Mail.RecipientFile); }
+        }
+
         void LoadRecipients(string path)
         {
             try
@@ -658,9 +665,32 @@ namespace SGFill
                 var cc = Mail.ReadList(path, "CC");
                 if (to.Count == 0 && cc.Count == 0) { Warn(Path.GetFileName(path) + " 裡沒有 [收件者] 或 [CC] 名單。"); return; }
                 mailTo = to; mailCc = cc; mailListName = Path.GetFileName(path);
-                SetStatus("收件者名單讀入：" + mailListName + " (收件者 " + to.Count + " 位、CC " + cc.Count + " 位)");
+                string saved = "";
+                try
+                {
+                    Directory.CreateDirectory(Path.GetDirectoryName(SavedRecipients));
+                    File.Copy(path, SavedRecipients, true);
+                    saved = "，已設為預設 (下次開啟自動帶入)";
+                }
+                catch { saved = "，但無法存成預設"; }
+                SetStatus("收件者名單讀入：" + mailListName + " (收件者 " + to.Count + " 位、CC " + cc.Count + " 位)" + saved);
             }
             catch (Exception ex) { Warn("讀取 " + Path.GetFileName(path) + " 失敗：" + ex.Message); }
+        }
+
+        /// <summary>開啟時帶入上次拖入的名單</summary>
+        void LoadSavedRecipients()
+        {
+            try
+            {
+                if (!File.Exists(SavedRecipients)) return;
+                var to = Mail.ReadList(SavedRecipients, "收件者");
+                var cc = Mail.ReadList(SavedRecipients, "CC");
+                if (to.Count == 0 && cc.Count == 0) return;
+                mailTo = to; mailCc = cc; mailListName = "預設名單";
+                SetStatus("收件者：已帶入預設名單 (收件者 " + to.Count + " 位、CC " + cc.Count + " 位)；要換名單就把新的 " + Mail.RecipientFile + " 拖進來");
+            }
+            catch { }
         }
 
         void DropAny(string path)
@@ -1474,7 +1504,7 @@ namespace SGFill
         {
             if (mailTo == null && mailCc == null)
             {
-                Warn("請把「" + Mail.RecipientFile + "」拖進視窗 (可以跟 TUMs / Book / 使用率 一起拖)。\n程式只讀拖進來的檔案，不會自己去資料夾找。");
+                Warn("請把「" + Mail.RecipientFile + "」拖進視窗 (可以跟 TUMs / Book / 使用率 一起拖)。\n拖一次之後會記住，下次開啟自動帶入。");
                 return;
             }
             var list = section == "CC" ? mailCc : mailTo;
