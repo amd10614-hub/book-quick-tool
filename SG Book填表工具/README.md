@@ -15,7 +15,7 @@
 ## 要準備的檔案
 | 檔案 | 用途 |
 |---|---|
-| TUMs xlsx | Component / 圖框 / SG / LDS 分頁：機台碼、DEPT、EQ(K)、ODD、柱位、樓層、各氣體的壓力 / 流量 / 腔體 |
+| TUMs xlsx | Component / 圖框 / SG 分頁：機台碼、DEPT、EQ(K)、ODD、柱位、樓層；只有 SG 分頁的氣體要排點 (壓力 / 流量 / 腔體)，LDS 等分頁不讀 |
 | Book xlsx | 檔名決定種類：含 `A3-2` = A3-2 Book、`A1A2` = A1A2 Book、`A3` = A3 Book |
 | 使用率 xlsx | 依變更說明分頁判斷種類 (`變更說明(A3-2)`、`使用率(A3)變更說明`、`使用率變更說明`) |
 | 已供氣機台 xlsx | 更新資訊頁用 (GD大表) |
