@@ -369,3 +369,7 @@
 
 ## A 1.24
 - 讀取 Book / 判斷拖入檔案類型改在背景執行緒做,讀取時視窗不會當掉 (原本 3~4 秒整個視窗無回應);Book 只解析一次,字色判斷一併在背景算好。
+
+## B 2.53
+- B 版改成只讀拖進去的檔案:移除連 Excel (GetActiveObject)、列舉視窗 (EnumWindows / Accessibility)、自動更新 (網路下載 / 自換檔)。內容與 A 版相同,只是名稱與版本線不同。舊版 B 會在最後一次自動更新時換成這一版。
+- 原始碼:QuickToolsB.cs (B 版名稱);更新來源仍是 version.txt + releases/Quick book.exe。
