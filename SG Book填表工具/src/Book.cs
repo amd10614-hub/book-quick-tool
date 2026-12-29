@@ -441,8 +441,7 @@ namespace SGFill
 
             var sg = rd.Sheets.FirstOrDefault(s => s.Name.Trim().Equals("SG", StringComparison.OrdinalIgnoreCase));
             if (sg != null) ReadSG(rd.ReadSheet(sg.Name), t);
-            var lds = rd.Sheets.FirstOrDefault(s => s.Name.Trim().Equals("LDS", StringComparison.OrdinalIgnoreCase));
-            if (lds != null) ReadLDS(rd.ReadSheet(lds.Name), t);
+            // 只有 SG 分頁的點要排點 (LDS、BG、LS、PORT 等分頁不讀)
             if (t.ToolCode == "" && t.Points.Count == 0) throw new Exception("這個檔案不像 TUMs (找不到 Component / SG / LDS 分頁資料)。");
             t.BuildGroups();
             return t;

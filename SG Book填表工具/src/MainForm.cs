@@ -14,7 +14,7 @@ namespace SGFill
 {
     public class MainForm : Form
     {
-        public const string VersionNumber = "1.7.1";
+        public const string VersionNumber = "1.7.2";
         public const string Version = "v" + VersionNumber;
 
         public const string AppName = "SG Book填表工具";
