@@ -11,8 +11,8 @@ using System.Windows.Forms;
 [assembly: AssemblyTitle("Quick book")]
 [assembly: AssemblyProduct("Quick book")]
 [assembly: AssemblyDescription("Excel 輔助工具:VMB 點位的篩選、填寫與整理")]
-[assembly: AssemblyVersion("2.53.0.0")]
-[assembly: AssemblyFileVersion("2.53.0.0")]
+[assembly: AssemblyVersion("2.54.0.0")]
+[assembly: AssemblyFileVersion("2.54.0.0")]
 [assembly: AssemblyCompany("Quick book")]
 [assembly: AssemblyCopyright("Quick book")]
 [assembly: AssemblyTrademark("")]
@@ -396,6 +396,78 @@ static class BookDoc
         return true;
     }
 
+    // ===== Book 被 Excel 開著時:連到已開啟的 Excel,直接改那份活頁簿 (晚期繫結,只連預設的 Excel,不列舉視窗) =====
+    static object ComGet(object o, string name, params object[] a)
+    { return o.GetType().InvokeMember(name, System.Reflection.BindingFlags.GetProperty, null, o, a); }
+    static void ComSet(object o, string name, params object[] a)
+    { o.GetType().InvokeMember(name, System.Reflection.BindingFlags.SetProperty, null, o, a); }
+    static object ComCall(object o, string name, params object[] a)
+    { return o.GetType().InvokeMember(name, System.Reflection.BindingFlags.InvokeMethod, null, o, a); }
+
+    static string CommitViaExcel(string path, string sheet)
+    {
+        try
+        {
+            object app;
+            try { app = Marshal.GetActiveObject("Excel.Application"); }
+            catch (Exception) { return "找不到已開啟的 Excel。請先在 Excel 存檔並關閉這份 Book,再按一次寫入。"; }
+            object wbs = ComGet(app, "Workbooks");
+            int n = Convert.ToInt32(ComGet(wbs, "Count"));
+            object wb = null;
+            for (int i = 1; i <= n && wb == null; i++)
+            {
+                object w = ComGet(wbs, "Item", i);
+                string full = Convert.ToString(ComGet(w, "FullName"));
+                if (string.Equals(full, path, StringComparison.OrdinalIgnoreCase)) wb = w;
+            }
+            if (wb == null) return "已開啟的 Excel 裡找不到這份 Book (只會連預設的那個 Excel)。請把 Book 開在同一個 Excel,或先關閉它。";
+            object ws = ComGet(ComGet(wb, "Worksheets"), "Item", sheet);
+            // 先檢查有沒有公式,有就整批不動
+            foreach (KeyValuePair<long, object> kv in edits)
+            {
+                object c0 = ComGet(ws, "Cells", (int)(kv.Key / 100000), (int)(kv.Key % 100000));
+                if (Convert.ToBoolean(ComGet(c0, "HasFormula"))) return "儲存格 " + ColName((int)(kv.Key % 100000)) + (kv.Key / 100000) + " 有公式,不能直接改";
+            }
+            // 原始檔備份 (只在還沒有備份時複製一份)
+            try
+            {
+                string bdir = System.IO.Path.Combine(System.IO.Path.GetDirectoryName(path), "Quick book 備份");
+                string bak = System.IO.Path.Combine(bdir, System.IO.Path.GetFileNameWithoutExtension(path) + "_原始檔" + System.IO.Path.GetExtension(path));
+                if (!System.IO.File.Exists(bak)) { System.IO.Directory.CreateDirectory(bdir); System.IO.File.Copy(path, bak, false); System.IO.File.SetAttributes(bak, System.IO.FileAttributes.Normal); }
+            }
+            catch (Exception) { }
+            foreach (KeyValuePair<long, object> kv in edits)
+            {
+                int r = (int)(kv.Key / 100000), c = (int)(kv.Key % 100000);
+                object cell = ComGet(ws, "Cells", r, c);
+                object v = kv.Value;
+                if (v == null) { ComCall(cell, "ClearContents"); continue; }
+                if (v is double) { ComSet(cell, "Value2", v); }
+                else
+                {
+                    string t = Convert.ToString(v, CultureInfo.InvariantCulture);
+                    if (t.Length == 0) { ComCall(cell, "ClearContents"); continue; }
+                    bool textFmt = Convert.ToString(ComGet(cell, "NumberFormat")) == "@";
+                    double num;
+                    if (!textFmt && Regex.IsMatch(t, @"^-?\d+(\.\d+)?$") && t.Length < 15 && double.TryParse(t, NumberStyles.Float, CultureInfo.InvariantCulture, out num)) ComSet(cell, "Value2", num);
+                    else if (!textFmt && Regex.IsMatch(t, @"^\d{4}[/-]\d{1,2}[/-]\d{1,2}$")) ComSet(cell, "Value", t);
+                    else if (!textFmt && Regex.IsMatch(t, @"^[\d/\-:. ]+$")) ComSet(cell, "Value2", "'" + t);
+                    else ComSet(cell, "Value2", t);
+                }
+                if (red.Contains(kv.Key)) ComSet(ComGet(cell, "Font"), "Color", 255);
+            }
+            ComCall(wb, "Save");        // 存檔,讓檔案和 Excel 一致 (程式讀的是檔案)
+            edits.Clear(); red.Clear();
+            OfflineBook.Reset();
+            return "";
+        }
+        catch (Exception e)
+        {
+            while (e.InnerException != null) e = e.InnerException;
+            return e.Message;
+        }
+    }
+
     // 寫入所有暫存的修改 (Book 在 Excel 開著時檔案被鎖住,會回傳錯誤訊息)
     public static string Commit(string path, string sheet)
     {
@@ -486,7 +558,13 @@ static class BookDoc
             edits.Clear(); red.Clear();
             styler = null; redNow = null;
         }
-        catch (System.IO.IOException ex) { err = "寫不進 Book 檔,可能還在 Excel 開著。請先在 Excel 關閉這份 Book,再按一次。(" + ex.Message + ")"; }
+        catch (System.IO.IOException ex)
+        {
+            // Book 被 Excel 開著、檔案被鎖住:改用已開啟的 Excel 直接寫進這份活頁簿 (只在這個情況才連 Excel)
+            string e2 = CommitViaExcel(path, sheet);
+            if (e2.Length == 0) err = "";
+            else err = "寫不進 Book 檔 (被 Excel 開著),改連 Excel 也失敗:" + e2 + "\n(原本的錯誤:" + ex.Message + ")";
+        }
         catch (UnauthorizedAccessException ex) { err = "沒有權限寫入 Book 檔,請確認檔案沒有被 Excel 開著、也不是唯讀。(" + ex.Message + ")"; }
         catch (Exception ex) { err = "寫入 Book 失敗:" + ex.Message; }
         return err;
@@ -4475,7 +4553,7 @@ class MainForm : Form
     Label lblPipe;
     const string NoChange = "(不變更)";
     const string DefaultSupply = "預排";   // 自動填寫分頁 Supply Status 的預設值
-    const string AppVersion = "B 2.53";     // 版本顯示 (視窗右上角),改版時修改這裡
+    const string AppVersion = "B 2.54";     // 版本顯示 (視窗右上角),改版時修改這裡
     TextBox tbToolQ, tbSupDate, tbSupTools;
     PdfDrawing pdf;                 // 匯入的單線圖
     List<string> pdfGases;          // 單線圖上的氣體 (GAS Name 只能選這些;null = 不限制)

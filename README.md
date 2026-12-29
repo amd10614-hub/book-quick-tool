@@ -373,3 +373,6 @@
 ## B 2.53
 - B 版改成只讀拖進去的檔案:移除連 Excel (GetActiveObject)、列舉視窗 (EnumWindows / Accessibility)、自動更新 (網路下載 / 自換檔)。內容與 A 版相同,只是名稱與版本線不同。舊版 B 會在最後一次自動更新時換成這一版。
 - 原始碼:QuickToolsB.cs (B 版名稱);更新來源仍是 version.txt + releases/Quick book.exe。
+
+## B 2.54
+- Book 被 Excel 開著、檔案被鎖住時,寫入改連已開啟的 Excel,直接改那份活頁簿並存檔 (只在檔案被鎖時才連 Excel;只連預設的 Excel,不列舉視窗)。找不到或連不上時,提示先在 Excel 存檔並關閉 Book。
