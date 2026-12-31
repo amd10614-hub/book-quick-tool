@@ -14,7 +14,7 @@ namespace SGFill
 {
     public class MainForm : Form
     {
-        public const string VersionNumber = "1.7.2";
+        public const string VersionNumber = "1.7.3";
         public const string Version = "v" + VersionNumber;
 
         public const string AppName = "SG Book填表工具";
@@ -1122,15 +1122,23 @@ namespace SGFill
         void DoWrite()
         {
             if (book == null) { Warn("請先拖入 Book。"); return; }
+            var row = book.Find(cbStick.Text);
+            if (row == null) { Warn("找不到 VMBStick：" + cbStick.Text + "\n請從清單選閥箱，或輸入 Code-Stick (例如 A3VB0935CADP_170f0-S8)。"); return; }
+            string teeChamber = null;
             if (chkTee.Checked)
             {
                 var boxes = teeBoxes.Controls.OfType<RoundInput>().ToList();
                 if (boxes.Any(b => b.Inner.Text.Trim() == "")) { Warn("請填寫每一個 Tee 的 Tool Chamber (共 " + boxes.Count + " 格)。"); return; }
-                Warn("開 Tee 需要在 Book 中間插入列，本程式不支援。\n請在 Excel 手動插入列後再填寫。\n\n(選中列的 Tool Chamber 寫「V.P」，其他 Tee 各佔一列：" + string.Join("、", boxes.Select(b => b.Inner.Text.Trim())) + ")\n\n如果要寫成一列，請取消勾選「開 Tee」，Tool Chamber 會用合併的寫法。");
-                return;
+                var tees = boxes.Select(b => b.Inner.Text.Trim()).ToList();
+                if (row.Stick.Trim() == "")
+                {
+                    // 單獨氣源點 (沒有 stick)：要在 Book 插入列，每個 Tee 一列
+                    Warn("開 Tee：" + row.Code + " 是單獨氣源點 (沒有 Stick)，需要在 Book 插入列填表，本程式不支援插入列。\n請在 Excel 手動插入列後再填寫。\n\n(選中列的 Tool Chamber 寫「V.P」，其他 Tee 各佔一列：" + string.Join("、", tees) + ")");
+                    return;
+                }
+                // 有 VMB 閥箱 (有 stick)：照一般方式寫在這個點位，不插入列；Tool Chamber 用合併的寫法
+                teeChamber = Rules.MergeChambers(tees);
             }
-            var row = book.Find(cbStick.Text);
-            if (row == null) { Warn("找不到 VMBStick：" + cbStick.Text + "\n請從清單選閥箱，或輸入 Code-Stick (例如 A3VB0935CADP_170f0-S8)。"); return; }
             if (NoPlanBlock(row)) return;
             string pm = txtPipe.Text.Trim(); double pd;
             if (pm != "" && !double.TryParse(pm, out pd)) { Warn("管長請填數字 (單位 M)：" + pm); return; }
@@ -1138,6 +1146,7 @@ namespace SGFill
                 !Ask("管長無法自動計算 (" + row.CodeStick + ")，管長欄也是空白。\n\n確認不填管長？\n(要填的話按「取消」，在「管長 (M)」欄填入後再寫入)")) return;
             string pipeNote;
             var f = CollectFill(row, out pipeNote);
+            if (teeChamber != null) f.Chamber = teeChamber;
             var names = BookModel.FillNames;
             var vals = BookModel.Values(f);
             var blanks = new List<string>();
@@ -1152,6 +1161,7 @@ namespace SGFill
             RunBusy("寫入 " + row.CodeStick, () => Ops.WriteRow(book, row, f), () =>
             {
                 txtPipe.Text = ""; pipeAuto = "";   // 手動管長只用一次
+                if (chkTee.Checked) { teeAuto = false; chkTee.Checked = false; }   // Tee 只用在這一筆，下一個 PORT 重新判斷
                 string msg = "已寫入 " + row.CodeStick + " ← " + f.Tool + " " + f.Chamber + (f.Pipe != "" ? "，管長 " + f.Pipe + "M" : "") + (pipeNote != "" ? "  (" + pipeNote + ")" : "");
                 string next = "";
                 bool lastPort = false;
